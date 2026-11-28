@@ -56,3 +56,5 @@ arduino-cli compile --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoo
 ```
 
 Open the serial monitor at 115200 baud. Hold the button and say **Set a timer for 30 seconds**, then release. Check the recording LED, reply playback, and timer tone. If the device waits for network time, check NTP. For a gateway error, check the IP, the certificate, the token, and the model services.
+
+Once push-to-talk works, follow the [wake phrase guide](wake-word.md) to activate the device by name.

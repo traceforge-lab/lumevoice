@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Add optional on-device activation with a personally enrolled phrase, such as “Pisco”.
+- Store acoustic templates in ESP32 flash. Keep wake samples local and send only the request recorded after the confirmation tone.
+- Add enrollment, status, disable, and deletion commands on the USB serial console.
+- Add host tests for wake phrase score, silence, and unrelated acoustic patterns.
+
 ## 0.2.0
 
 - Add local Piper speech synthesis and a launcher for Whisper, Ollama, and Piper.

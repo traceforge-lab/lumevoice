@@ -3,14 +3,20 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <time.h>
 #include <cstring>
+#include "wake_word.h"
 
 #if __has_include("device_config.h")
 #include "device_config.h"
 #else
 #include "device_config.example.h"
+#endif
+
+#ifndef LUME_WAKE_MAX_DISTANCE
+#define LUME_WAKE_MAX_DISTANCE wake::kDefaultMaxDistance
 #endif
 
 namespace {
@@ -24,11 +30,34 @@ I2SClass i2s;
 uint8_t *recording;
 uint32_t timerDue;
 bool timerActive;
+bool audioRunning;
+bool wakeEnabled;
+bool trained;
+bool learning;
+size_t learningCount;
+size_t quietAfterLongSpeech;
+bool waitingForQuiet;
+float wakeNoise = 45;
+constexpr uint32_t wakeFormat = 1;
+struct WakeProfile {
+  uint32_t format;
+  wake::Signature examples[wake::kExamples];
+};
+WakeProfile profile;
+WakeProfile pendingProfile;
 
 bool startAudio() {
+  if (audioRunning) return true;
   i2s.setPins(I2S_BCLK_PIN, I2S_WS_PIN, AMP_DATA_PIN, MIC_DATA_PIN);
   i2s.setTimeout(300);
-  return i2s.begin(I2S_MODE_STD, sampleRate, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  audioRunning = i2s.begin(I2S_MODE_STD, sampleRate, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  return audioRunning;
+}
+
+void stopAudio() {
+  if (!audioRunning) return;
+  i2s.end();
+  audioRunning = false;
 }
 
 void put32(uint8_t *target, uint32_t value) {
@@ -40,7 +69,19 @@ uint32_t get32(const uint8_t *source) {
          (uint32_t(source[2]) << 16) | (uint32_t(source[3]) << 24);
 }
 
+size_t packWav(size_t samples) {
+  const uint8_t header[headerBytes] = {
+    'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,
+    0x80,0x3e,0,0,0,0x7d,0,0,2,0,16,0,'d','a','t','a',0,0,0,0
+  };
+  memcpy(recording, header, headerBytes);
+  put32(recording + 4, 36 + samples * 2);
+  put32(recording + 40, samples * 2);
+  return headerBytes + samples * 2;
+}
+
 size_t capture() {
+  stopAudio();
   if (!startAudio()) return 0;
   digitalWrite(RECORD_LED_PIN, HIGH);
   int32_t stereo[framesPerBlock * 2];
@@ -55,16 +96,9 @@ size_t capture() {
     }
   }
   digitalWrite(RECORD_LED_PIN, LOW);
-  i2s.end();
+  stopAudio();
   if (samples < sampleRate / 5) return 0;
-  const uint8_t header[headerBytes] = {
-    'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,
-    0x80,0x3e,0,0,0,0x7d,0,0,2,0,16,0,'d','a','t','a',0,0,0,0
-  };
-  memcpy(recording, header, headerBytes);
-  put32(recording + 4, 36 + samples * 2);
-  put32(recording + 40, samples * 2);
-  return headerBytes + samples * 2;
+  return packWav(samples);
 }
 
 bool play(HTTPClient &http) {
@@ -93,19 +127,20 @@ bool play(HTTPClient &http) {
     remaining -= block;
   }
   delay(100);
-  i2s.end();
+  stopAudio();
   return remaining == 0;
 }
 
-void ringTimer() {
+void playTone(uint32_t blocks) {
+  stopAudio();
   if (!startAudio()) return;
   int32_t block[framesPerBlock * 2];
   for (size_t frame = 0; frame < framesPerBlock; ++frame) {
     block[frame * 2] = block[frame * 2 + 1] = (frame % 16 < 8) ? timerVolume : -timerVolume;
   }
-  for (int n = 0; n < 12; ++n) i2s.write(block, sizeof(block));
+  for (uint32_t n = 0; n < blocks; ++n) i2s.write(block, sizeof(block));
   delay(100);
-  i2s.end();
+  stopAudio();
 }
 
 void sendTurn(size_t size) {
@@ -137,6 +172,177 @@ void sendTurn(size_t size) {
   }
   http.end();
 }
+
+bool readWakeFrame(int16_t *frame) {
+  int32_t stereo[wake::kFrameSamples * 2];
+  if (i2s.readBytes(reinterpret_cast<char *>(stereo), sizeof(stereo)) != sizeof(stereo)) {
+    stopAudio();
+    return false;
+  }
+  for (size_t i = 0; i < wake::kFrameSamples; ++i) frame[i] = static_cast<int16_t>(stereo[i * 2] >> 16);
+  return true;
+}
+
+// Starts with the first active frame and stops after a pause. The name clip
+// and command use separate recordings; only the latter can be sent.
+size_t collectSpeech(uint32_t waitMs, size_t maxFrames, size_t quietFrames, bool listeningForName) {
+  if (!startAudio()) return 0;
+  int16_t frame[wake::kFrameSamples];
+  auto *output = reinterpret_cast<int16_t *>(recording + headerBytes);
+  const uint32_t start = millis();
+  size_t frames = 0, quiet = 0, activeFrames = 0;
+  do {
+    if (digitalRead(BUTTON_PIN) == LOW || !readWakeFrame(frame)) return 0;
+    const float level = wake::rms(frame);
+    const bool active = level >= std::max(65.0f, wakeNoise * 2.8f);
+    if (active) ++activeFrames;
+    if (!frames && !active) {
+      wakeNoise = 0.97f * wakeNoise + 0.03f * level;
+      continue;
+    }
+    std::copy_n(frame, wake::kFrameSamples, output + frames * wake::kFrameSamples);
+    ++frames;
+    quiet = active ? 0 : quiet + 1;
+    if (quiet >= quietFrames) return activeFrames >= 4 ? (frames - quiet) * wake::kFrameSamples : 0;
+    if (frames == maxFrames) {
+      // Reject a long phrase instead of testing just its first word.
+      if (listeningForName) {
+        waitingForQuiet = true;
+        quietAfterLongSpeech = 0;
+        return 0;
+      }
+      return frames * wake::kFrameSamples;
+    }
+  } while (frames || millis() - start < waitMs);
+  return 0;
+}
+
+void listenForName() {
+  if (waitingForQuiet) {
+    int16_t frame[wake::kFrameSamples];
+    if (startAudio() && readWakeFrame(frame)) {
+      quietAfterLongSpeech = wake::rms(frame) < std::max(65.0f, wakeNoise * 2.8f) ? quietAfterLongSpeech + 1 : 0;
+      if (quietAfterLongSpeech >= 12) waitingForQuiet = false;
+    }
+    return;
+  }
+  const size_t samples = collectSpeech(0, wake::kMaxFrames + 12, 12, true);
+  if (!samples) return;
+  wake::Signature candidate;
+  auto *pcm = reinterpret_cast<int16_t *>(recording + headerBytes);
+  if (!wake::makeSignature(pcm, samples, candidate)) return;
+  const float score = wake::matchScore(candidate, profile.examples);
+  Serial.printf("Wake distance: %.2f\n", score);
+  if (!(score <= LUME_WAKE_MAX_DISTANCE)) return;
+  Serial.println("Wake detected. Speak after the tone.");
+  playTone(5);
+  digitalWrite(RECORD_LED_PIN, HIGH);
+  const size_t command = collectSpeech(4000, maxSamples / wake::kFrameSamples, 32, false);
+  digitalWrite(RECORD_LED_PIN, LOW);
+  stopAudio();
+  if (command) sendTurn(packWav(command));
+}
+
+void readProfile() {
+  Preferences prefs;
+  if (!prefs.begin("lume-wake", true)) return;
+  trained = prefs.getBytes("profile", &profile, sizeof(profile)) == sizeof(profile) && profile.format == wakeFormat;
+  wakeEnabled = trained && prefs.getBool("enabled", false);
+  prefs.end();
+}
+
+void setWake(bool enabled) {
+  Preferences prefs;
+  if (prefs.begin("lume-wake", false)) {
+    prefs.putBool("enabled", enabled);
+    prefs.end();
+  }
+  wakeEnabled = enabled;
+  waitingForQuiet = false;
+  if (!enabled) stopAudio();
+  Serial.println(wakeEnabled ? "Wake listening enabled." : "Wake listening disabled.");
+}
+
+void enrollSample() {
+  const size_t waveBytes = capture();
+  auto *pcm = reinterpret_cast<int16_t *>(recording + headerBytes);
+  if (waveBytes <= headerBytes ||
+      !wake::makeSignature(pcm, (waveBytes - headerBytes) / 2, pendingProfile.examples[learningCount])) {
+    Serial.println("Sample too short, too long or too quiet. Try again.");
+    return;
+  }
+  if (++learningCount < wake::kExamples) {
+    Serial.printf("Saved sample %u of %u. Repeat the same name.\n", unsigned(learningCount), unsigned(wake::kExamples));
+    return;
+  }
+  learningCount = 0;
+  learning = false;
+  pendingProfile.format = wakeFormat;
+  Preferences prefs;
+  if (!prefs.begin("lume-wake", false)) {
+    Serial.println("Could not open wake storage.");
+    return;
+  }
+  const bool saved = prefs.putBytes("profile", &pendingProfile, sizeof(pendingProfile)) == sizeof(pendingProfile);
+  prefs.end();
+  if (!saved) {
+    Serial.println("Could not save wake examples.");
+    return;
+  }
+  profile = pendingProfile;
+  trained = true;
+  Serial.println("Wake examples saved. Type wake on to start listening.");
+}
+
+void serialControls() {
+  static char line[24];
+  static size_t length;
+  while (Serial.available()) {
+    const char ch = static_cast<char>(Serial.read());
+    if (ch == '\r') continue;
+    if (ch != '\n') {
+      if (length < sizeof(line) - 1) line[length++] = ch;
+      continue;
+    }
+    line[length] = 0;
+    length = 0;
+    if (strcmp(line, "wake learn") == 0) {
+      setWake(false);
+      learning = true;
+      learningCount = 0;
+      Serial.println("Hold the button, say just the name, and release. Repeat three times.");
+    } else if (strcmp(line, "wake on") == 0) {
+      if (trained && !learning) setWake(true);
+      else Serial.println("Complete wake learn first.");
+    } else if (strcmp(line, "wake off") == 0) {
+      learning = false;
+      setWake(false);
+    } else if (strcmp(line, "wake clear") == 0) {
+      learning = false;
+      setWake(false);
+      Preferences prefs;
+      if (prefs.begin("lume-wake", false)) {
+        const bool removed = !prefs.isKey("profile") || prefs.remove("profile");
+        prefs.end();
+        if (removed) {
+          trained = false;
+          profile = {};
+          pendingProfile = {};
+          Serial.println("Wake examples deleted.");
+        } else {
+          Serial.println("Could not delete wake examples.");
+        }
+      } else {
+        Serial.println("Could not open wake storage.");
+      }
+    } else if (strcmp(line, "wake status") == 0) {
+      Serial.printf("Wake: %s; examples: %s; enrollment: %s\n",
+                    wakeEnabled ? "on" : "off", trained ? "saved" : "empty", learning ? "active" : "off");
+    } else {
+      Serial.println("Commands: wake learn, wake on, wake off, wake status, wake clear");
+    }
+  }
+}
 }  // namespace
 
 void setup() {
@@ -158,21 +364,30 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   configTime(0, 0, NTP_SERVER);
+  readProfile();
   Serial.println("Hold the button to record. Release to send.");
+  Serial.println("Use wake learn to enroll a local wake phrase.");
 }
 
 void loop() {
+  if (!recording) { delay(20); return; }
+  serialControls();
   if (timerActive && static_cast<int32_t>(millis() - timerDue) >= 0) {
     timerActive = false;
-    ringTimer();
+    playTone(12);
   }
   if (recording && digitalRead(BUTTON_PIN) == LOW) {
     delay(25);
     if (digitalRead(BUTTON_PIN) == LOW) {
-      const size_t size = capture();
-      if (size) sendTurn(size);
+      if (learning) enrollSample();
+      else {
+        const size_t size = capture();
+        if (size) sendTurn(size);
+      }
       while (digitalRead(BUTTON_PIN) == LOW) delay(25);
     }
+  } else if (wakeEnabled) {
+    listenForName();
   }
-  delay(20);
+  if (!audioRunning) delay(20);
 }

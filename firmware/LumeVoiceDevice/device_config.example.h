@@ -16,3 +16,6 @@ inline constexpr int I2S_BCLK_PIN = 14;
 inline constexpr int I2S_WS_PIN = 15;
 inline constexpr int MIC_DATA_PIN = 16;
 inline constexpr int AMP_DATA_PIN = 17;
+
+// A lower distance is stricter. See docs/wake-word.md for board calibration.
+// #define LUME_WAKE_MAX_DISTANCE 0.52f

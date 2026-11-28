@@ -18,6 +18,10 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
+      - name: Test local wake phrase matching
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror test/wake_word.test.cpp -o /tmp/lume-wake-test
+          /tmp/lume-wake-test
   firmware:
     runs-on: ubuntu-latest
     steps:
