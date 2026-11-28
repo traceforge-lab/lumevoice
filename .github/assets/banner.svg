@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="t d">
+<title id="t">LumeVoice</title><desc id="d">A self-hosted voice assistant for your computer and ESP32 projects. No API keys, no subscriptions, runs offline.</desc>
+<style>
+  .bg { fill: #ffffff; } .edge { stroke: #e7e7e7; }
+  .ink { fill: #191919; } .ink2 { fill: #5c5c5c; }
+  .accent-fill { fill: #f47230; } .accent { fill: #f47230; }
+  .trace { stroke: #f47230; stroke-opacity: .22; } .node { fill: #f47230; fill-opacity: .35; }
+  .pill { fill: #f4f4f4; stroke: #e2e2e2; } .legacy { fill: #fbb315; }
+  text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  @media (prefers-color-scheme: dark) {
+    .bg { fill: #0d1117; } .edge { stroke: #30363d; }
+    .ink { fill: #f0f0f0; } .ink2 { fill: #a3a3a3; }
+    .accent-fill { fill: #e76624; } .accent { fill: #e76624; }
+    .trace { stroke: #e76624; stroke-opacity: .30; } .node { fill: #e76624; fill-opacity: .45; }
+    .pill { fill: #161b22; stroke: #30363d; }
+  }
+</style>
+<rect class="bg edge" x="1" y="1" width="1278" height="318" rx="18" stroke-width="2"/>
+<rect class="accent-fill" x="1" y="1" width="10" height="318" rx="5"/>
+<polyline class="trace" points="950,64 1060,64 1090,92 1250,92" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle class="node" cx="950" cy="64" r="6"/>
+<circle class="node" cx="1250" cy="92" r="7"/>
+<polyline class="trace" points="1000,124 1100,124 1130,152 1250,152" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle class="node" cx="1000" cy="124" r="6"/>
+<circle class="accent-fill" cx="1250" cy="152" r="7"/>
+<polyline class="trace" points="950,184 1030,184 1060,212 1250,212" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle class="node" cx="950" cy="184" r="6"/>
+<circle class="node" cx="1250" cy="212" r="7"/>
+<polyline class="trace" points="1020,244 1140,244 1170,272 1250,272" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle class="node" cx="1020" cy="244" r="6"/>
+<circle class="node" cx="1250" cy="272" r="7"/>
+<g transform="translate(56 52) scale(0.786)"><rect class="accent-fill" width="56" height="56" rx="14"/><polyline points="11,37 20,28 28,33 38,19" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="43" cy="15" r="5" fill="#ffffff"/></g>
+<text x="112" y="82" class="ink2" font-size="17" font-weight="600" letter-spacing="2.5">TRACEFORGE LAB  ·  PRODUCTS</text>
+<text x="56" y="160" class="ink" font-size="60" font-weight="700" letter-spacing="-1">LumeVoice</text>
+<text x="56" y="196" class="ink2" font-size="23">A self-hosted voice assistant for your computer and ESP32</text>
+<text x="56" y="226" class="ink2" font-size="23">projects. No API keys, no subscriptions, runs offline.</text>
+<rect class="pill" x="56" y="258" width="112" height="32" rx="16" stroke-width="1.5"/><text x="112" y="279" class="ink" font-size="14" font-weight="600" text-anchor="middle">Node.js 22+</text>
+<rect class="pill" x="178.2" y="258" width="88" height="32" rx="16" stroke-width="1.5"/><text x="222" y="279" class="ink" font-size="14" font-weight="600" text-anchor="middle">ESP32-S3</text>
+<rect class="pill" x="275.79999999999995" y="258" width="219" height="32" rx="16" stroke-width="1.5"/><text x="385" y="279" class="ink" font-size="14" font-weight="600" text-anchor="middle">Whisper · Ollama · Piper</text>
+</svg>
