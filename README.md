@@ -10,7 +10,7 @@ LumeVoice is a self-hosted voice assistant for your computer and ESP32 projects.
 | Conversation | Optional local Ollama model |
 | Speech input | Push-to-talk with a local Whisper server |
 | Playback | Piper or an installed browser system voice |
-| Connected devices | TLS gateway, push-to-talk, and optional local wake phrase on ESP32-S3 |
+| Connected devices | TLS gateway, push-to-talk, local wake phrase, and progressive replies on ESP32-S3 |
 
 ```mermaid
 flowchart LR
@@ -41,6 +41,7 @@ Open [127.0.0.1:8787](http://127.0.0.1:8787) and try **Set a timer for 30 second
 - [Build the ESP32-S3 reference device](docs/esp32-s3.md) for push-to-talk recording and spoken replies over a trusted local network.
 - [Enroll a local wake phrase](docs/wake-word.md), such as “Pisco”, using your own voice.
 - [Integrate a client](docs/protocol.md) using the browser or device API.
+- [Measure turn latency](docs/benchmark.md) in your own setup.
 
 The language model handles conversation. A separate command parser handles the built-in timer and clock requests when the model is disabled. Only the command parser can issue an action.
 
@@ -48,7 +49,7 @@ The language model handles conversation. A separate command parser handles the b
 
 The browser interface binds to loopback. Recording starts when you press Record. Audio is processed in memory and LumeVoice keeps no conversation on disk. The optional device gateway uses TLS and a token for one trusted device. The independent voice and model services have their own logging and retention settings.
 
-The reference device supports turn-based requests. Its optional wake phrase is personalized and disabled by default. Full-duplex streaming and fleet management are outside this release. ESP32 audio, wake detection, and playback still need validation on physical hardware.
+The reference device streams reply audio after recording a request. Its optional wake phrase is personalized and disabled by default. Full-duplex conversation and fleet management are outside this release. ESP32 audio, wake detection, and playback still need validation on physical hardware.
 
 ## Test
 

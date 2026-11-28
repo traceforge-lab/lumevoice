@@ -1,6 +1,7 @@
 import { createServer } from 'node:https';
 import { timingSafeEqual } from 'node:crypto';
-import { answer, body, RequestError } from './server.mjs';
+import { answer, body, localCommand, RequestError } from './server.mjs';
+import { Frame, speechPhrases, streamPcm, writeFrame } from './device-stream.mjs';
 
 const languages = new Set(['en', 'pt', 'es', 'fr', 'de', 'it']);
 
@@ -12,6 +13,9 @@ export function createDeviceServer({ cert, key, token, ask, transcribe, speak })
   let history = [];
   let lastTurn = 0;
   return createServer({ cert, key, minVersion: 'TLSv1.2', requestTimeout: 15_000 }, async (req, res) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    res.once('close', () => { if (!res.writableFinished) controller.abort(); });
     const send = (code, content, type, extra = {}) => {
       res.writeHead(code, {
         'Content-Type': type, 'Content-Length': Buffer.byteLength(content),
@@ -28,7 +32,13 @@ export function createDeviceServer({ cert, key, token, ask, transcribe, speak })
       if (req.method === 'GET' && url.pathname === '/v1/status') {
         return send(200, JSON.stringify({ protocol: 1, conversation: !!ask }), 'application/json');
       }
-      if (req.method !== 'POST' || url.pathname !== '/v1/turn') throw new RequestError(404, 'Not found.');
+      if (req.method === 'GET' && url.pathname === '/v2/status') {
+        return send(200, JSON.stringify({ protocol: 2, conversation: !!ask, audio: 'pcm_s16le' }), 'application/json');
+      }
+      const streaming = url.pathname === '/v2/turn';
+      if (req.method !== 'POST' || (!streaming && url.pathname !== '/v1/turn')) {
+        throw new RequestError(404, 'Not found.');
+      }
       const language = url.searchParams.get('language') ?? 'en';
       if (req.headers['content-type'] !== 'audio/wav' || !languages.has(language)) {
         throw new RequestError(415, 'Expected audio/wav and a supported language.');
@@ -36,20 +46,62 @@ export function createDeviceServer({ cert, key, token, ask, transcribe, speak })
       if (busy) throw new RequestError(429, 'The device is processing another turn.');
       busy = true;
       try {
-        const message = await transcribe(await body(req, 640_044), language);
+        const recording = await body(req, 640_044);
+        signal.throwIfAborted();
+        if (streaming) {
+          res.useChunkedEncodingByDefault = false;
+          res.writeHead(200, {
+            'Content-Type': 'application/vnd.lumevoice.audio',
+            'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Connection: 'close',
+          });
+          res.flushHeaders();
+        }
+        const message = await transcribe(recording, language, signal);
+        signal.throwIfAborted();
         if (!message) throw new RequestError(422, 'No speech was detected.');
         const context = Date.now() - lastTurn < 600_000 ? history : [];
-        const result = await answer({ message, history: context, ask });
-        const audio = await speak(result.reply, language);
-        if (result.source === 'ollama') {
-          history = [...context, { role: 'user', content: message }, { role: 'assistant', content: result.reply }].slice(-8);
+        let reply;
+        let fromModel;
+        if (streaming) {
+          const fixed = localCommand(message);
+          fromModel = !fixed && !!ask;
+          let phrases;
+          if (fromModel && ask.stream) {
+            phrases = speechPhrases(ask.stream([...context, { role: 'user', content: message }], signal));
+          } else {
+            const result = fixed ?? await answer({ message, history: context, ask, signal });
+            if (result.action?.type === 'timer') {
+              const seconds = Buffer.alloc(4);
+              seconds.writeUInt32LE(result.action.seconds);
+              await writeFrame(res, Frame.timer, seconds, signal);
+            }
+            phrases = [result.reply];
+          }
+          reply = await streamPcm(res, phrases, text => speak(text, language, signal), signal);
+          res.end();
+        } else {
+          const result = await answer({ message, history: context, ask, signal });
+          const audio = await speak(result.reply, language, signal);
+          signal.throwIfAborted();
+          reply = result.reply;
+          fromModel = result.source === 'ollama';
+          const headers = result.action?.type === 'timer' ? { 'X-Lume-Timer-Seconds': result.action.seconds } : {};
+          send(200, audio, 'audio/wav', headers);
+        }
+        if (fromModel) {
+          history = [...context, { role: 'user', content: message }, { role: 'assistant', content: reply }].slice(-8);
           lastTurn = Date.now();
         }
-        const headers = result.action?.type === 'timer' ? { 'X-Lume-Timer-Seconds': result.action.seconds } : {};
-        return send(200, audio, 'audio/wav', headers);
       } finally { busy = false; }
     } catch (error) {
-      if (!res.destroyed) return send(error.status || 500, JSON.stringify({
+      if (res.destroyed || signal.aborted) return;
+      if (res.headersSent) {
+        try { await writeFrame(res, Frame.error, undefined, signal); }
+        catch { return; }
+        res.end();
+        return;
+      }
+      return send(error.status || 500, JSON.stringify({
         error: error.status ? error.message : 'Device turn failed.',
       }), 'application/json');
     }

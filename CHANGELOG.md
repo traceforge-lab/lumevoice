@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Start speaking on ESP32 while Ollama is still generating later parts of the reply. Piper synthesizes the reply in short phrases.
+- Open the response stream immediately after upload, so the device can interrupt the turn while waiting for recognition, generation, or speech synthesis.
+- Keep the buffered device API for existing clients and add a repeatable time-to-first-audio benchmark.
+
 ## 0.3.2
 
 - Press the ESP32 button during a spoken reply to stop playback. A new recording needs a separate press.

@@ -61,6 +61,8 @@ Once push-to-talk works, follow the [wake phrase guide](wake-word.md) to activat
 
 ## Interrupt a spoken reply
 
-Press the button briefly while the speaker is playing a reply. It stops playback and prints `Reply stopped` on the serial console. Release the button before starting another request. A timer accepted with the reply keeps running. The interruption applies once audio is arriving. The request still waits for the server to process speech and prepare an answer.
+Press the button briefly after the recording has uploaded. With a 0.4 gateway, the device can interrupt the turn while waiting for the first audio or while listening to a reply. It closes the stream and prints `Reply stopped` on the serial console. Release the button before starting another request. A timer already accepted by the device keeps running.
+
+With an older gateway, the device falls back to the buffered API, where interruption is available during playback. The microphone stays paused throughout the reply.
 
 This interaction was inspired by the [Xiaozhi ESP32 button and conversation states](https://github.com/78/xiaozhi-esp32/blob/main/main/application.cc).

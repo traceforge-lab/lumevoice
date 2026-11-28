@@ -115,8 +115,7 @@ bool replyInterrupted(ReplyControl &control) {
   return control.interrupted(digitalRead(BUTTON_PIN) == LOW, millis());
 }
 
-Playback readReply(NetworkClient &stream, uint8_t *output, size_t count, ReplyControl &control) {
-  constexpr uint32_t stallTimeout = 5000;
+Playback readReply(NetworkClient &stream, uint8_t *output, size_t count, ReplyControl &control, uint32_t stallTimeout) {
   uint32_t lastData = millis();
   while (count) {
     if (replyInterrupted(control)) return Playback::interrupted;
@@ -138,37 +137,25 @@ Playback readReply(NetworkClient &stream, uint8_t *output, size_t count, ReplyCo
   return Playback::complete;
 }
 
-Playback play(HTTPClient &http) {
-  const int size = http.getSize();
-  if (size <= int(headerBytes) || size > 1'440'044) return Playback::failed;
-  auto &stream = http.getStream();
-  ReplyControl control;
-  uint8_t wav[headerBytes];
-  Playback result = readReply(stream, wav, sizeof(wav), control);
-  if (result != Playback::complete) return result;
-  const uint32_t bytes = get32(wav + 40);
-  if (memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVEfmt ", 8) ||
-      get32(wav + 16) != 16 || get32(wav + 20) != 0x00010001 ||
-      get32(wav + 24) != sampleRate || wav[34] != 16 || wav[35] ||
-      memcmp(wav + 36, "data", 4) || bytes % 2 || bytes != uint32_t(size - headerBytes)) return Playback::failed;
+Playback playPcm(NetworkClient &stream, uint32_t remaining, ReplyControl &control) {
   if (!startAudio()) return Playback::failed;
   int16_t pcm[framesPerBlock];
   int32_t stereo[framesPerBlock * 2];
-  uint32_t remaining = bytes;
   while (remaining) {
     const size_t block = min<size_t>(remaining, sizeof(pcm));
-    result = readReply(stream, reinterpret_cast<uint8_t *>(pcm), block, control);
-    if (result != Playback::complete) break;
+    const Playback result = readReply(stream, reinterpret_cast<uint8_t *>(pcm), block, control, 5000);
+    if (result != Playback::complete) return result;
     for (size_t i = 0; i < block / 2; ++i) {
       stereo[i * 2] = stereo[i * 2 + 1] = int32_t(pcm[i]) * outputScale;
     }
-    if (i2s.write(stereo, block * 4) != block * 4) {
-      result = Playback::failed;
-      break;
-    }
+    if (i2s.write(stereo, block * 4) != block * 4) return Playback::failed;
     remaining -= block;
   }
-  if (result == Playback::complete) {
+  return Playback::complete;
+}
+
+Playback finishPlayback(Playback result, ReplyControl &control) {
+  if (result == Playback::complete && audioRunning) {
     const uint32_t finish = millis();
     while (millis() - finish < 100) {
       if (replyInterrupted(control)) {
@@ -180,6 +167,61 @@ Playback play(HTTPClient &http) {
   }
   stopAudio();
   return result;
+}
+
+Playback playWav(HTTPClient &http) {
+  const int size = http.getSize();
+  if (size <= int(headerBytes) || size > 1'440'044) return Playback::failed;
+  auto &stream = http.getStream();
+  ReplyControl control;
+  uint8_t wav[headerBytes];
+  const Playback result = readReply(stream, wav, sizeof(wav), control, 5000);
+  if (result != Playback::complete) return result;
+  const uint32_t bytes = get32(wav + 40);
+  if (memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVEfmt ", 8) ||
+      get32(wav + 16) != 16 || get32(wav + 20) != 0x00010001 ||
+      get32(wav + 24) != sampleRate || wav[34] != 16 || wav[35] ||
+      memcmp(wav + 36, "data", 4) || bytes % 2 || bytes != uint32_t(size - headerBytes)) return Playback::failed;
+  return finishPlayback(playPcm(stream, bytes, control), control);
+}
+
+void setTimer(uint32_t seconds) {
+  if (seconds >= 1 && seconds <= 7200) {
+    timerDue = millis() + seconds * 1000;
+    timerActive = true;
+  }
+}
+
+Playback playStream(HTTPClient &http) {
+  if (http.header("Content-Type") != "application/vnd.lumevoice.audio") return Playback::failed;
+  auto &stream = http.getStream();
+  ReplyControl control;
+  Playback result;
+  uint32_t budget = 1'440'000;
+  bool timerReceived = false;
+  for (;;) {
+    uint8_t header[5];
+    result = readReply(stream, header, sizeof(header), control, 90000);
+    if (result != Playback::complete) break;
+    const uint32_t bytes = get32(header + 1);
+    if (header[0] == 0 && bytes == 0 && budget < 1'440'000) break;
+    if (header[0] == 2 && bytes == 4 && !timerReceived) {
+      uint8_t payload[4];
+      result = readReply(stream, payload, sizeof(payload), control, 5000);
+      if (result != Playback::complete) break;
+      setTimer(get32(payload));
+      timerReceived = true;
+      continue;
+    }
+    if (header[0] != 1 || bytes == 0 || bytes % 2 || bytes > budget) {
+      result = Playback::failed;
+      break;
+    }
+    result = playPcm(stream, bytes, control);
+    if (result != Playback::complete) break;
+    budget -= bytes;
+  }
+  return finishPlayback(result, control);
 }
 
 void playTone(uint32_t blocks) {
@@ -194,6 +236,19 @@ void playTone(uint32_t blocks) {
   stopAudio();
 }
 
+int postTurn(HTTPClient &http, WiFiClientSecure &client, size_t size, const char *version) {
+  const String url = String(GATEWAY_URL) + version + "/turn?language=" + LANGUAGE;
+  if (!http.begin(client, url)) return -1;
+  http.setConnectTimeout(5000);
+  http.setTimeout(60000);
+  http.useHTTP10(true);
+  const char *headers[] = {"Content-Type", "X-Lume-Timer-Seconds"};
+  http.collectHeaders(headers, 2);
+  http.addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
+  http.addHeader("Content-Type", "audio/wav");
+  return http.POST(recording, size);
+}
+
 void sendTurn(size_t size) {
   if (!wake::canSend(wakeMode)) {
     Serial.println("Wake test mode: audio was not sent.");
@@ -206,22 +261,16 @@ void sendTurn(size_t size) {
   WiFiClientSecure client;
   client.setCACert(GATEWAY_CA);
   HTTPClient http;
-  http.setConnectTimeout(5000);
-  http.setTimeout(60000);
-  http.useHTTP10(true);
-  if (!http.begin(client, String(GATEWAY_URL) + "/v1/turn?language=" + LANGUAGE)) return;
-  const char *headers[] = {"X-Lume-Timer-Seconds"};
-  http.collectHeaders(headers, 1);
-  http.addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
-  http.addHeader("Content-Type", "audio/wav");
-  const int result = http.POST(recording, size);
+  bool streaming = true;
+  int result = postTurn(http, client, size, "/v2");
+  if (result == HTTP_CODE_NOT_FOUND) {
+    http.end();
+    streaming = false;
+    result = postTurn(http, client, size, "/v1");
+  }
   if (result == HTTP_CODE_OK) {
-    const long seconds = http.header("X-Lume-Timer-Seconds").toInt();
-    if (seconds >= 1 && seconds <= 7200) {
-      timerDue = millis() + uint32_t(seconds) * 1000;
-      timerActive = true;
-    }
-    const Playback outcome = play(http);
+    if (!streaming) setTimer(http.header("X-Lume-Timer-Seconds").toInt());
+    const Playback outcome = streaming ? playStream(http) : playWav(http);
     if (outcome == Playback::interrupted) {
       consumeReplyButton = true;
       Serial.println("Reply stopped. Release the button before recording again.");

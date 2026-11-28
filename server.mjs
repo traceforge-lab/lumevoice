@@ -25,18 +25,27 @@ function localURL(port, path) {
   return new URL(path, `http://127.0.0.1:${port}`);
 }
 
-async function localRequest(url, body) {
+function withTimeout(signal, milliseconds) {
+  const timeout = AbortSignal.timeout(milliseconds);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function localFetch(url, body, signal) {
   try {
     const response = await fetch(url, {
       method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body),
       headers: body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
-      redirect: 'error', signal: AbortSignal.timeout(90_000),
+      redirect: 'error', signal: withTimeout(signal, 90_000),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.json();
+    return response;
   } catch {
     throw new RequestError(502, 'The local speech or model service did not answer. Check that it is running.');
   }
+}
+
+async function localRequest(url, body, signal) {
+  return (await localFetch(url, body, signal)).json();
 }
 
 export function ollama(model, port = 11434) {
@@ -44,29 +53,53 @@ export function ollama(model, port = 11434) {
     throw new Error('Select a downloaded Ollama model.');
   }
   const endpoint = localURL(port, '/api/chat');
-  return async (messages) => {
-    const result = await localRequest(endpoint, {
-      model, stream: false, think: false, options: { num_predict: 256 },
+  const payload = (messages, stream) => ({
+      model, stream, think: false, options: { num_predict: 256 },
       messages: [{
         role: 'system',
         content: 'You are LumeVoice, a concise voice assistant. Reply in the user’s language. Say when you are unsure. You cannot access devices, tools, or the internet.',
       }, ...messages],
-    });
+  });
+  const ask = async (messages, signal) => {
+    const result = await localRequest(endpoint, payload(messages, false), signal);
     const answer = result.message?.content;
     if (typeof answer !== 'string' || !answer.trim()) {
       throw new RequestError(502, 'The local model returned an empty answer.');
     }
     return answer.trim().slice(0, 4000);
   };
+  ask.stream = async function* (messages, signal) {
+    const response = await localFetch(endpoint, payload(messages, true), signal);
+    const decoder = new TextDecoder();
+    let pending = '';
+    let complete = false;
+    for await (const bytes of response.body) {
+      pending += decoder.decode(bytes, { stream: true });
+      let end;
+      while ((end = pending.indexOf('\n')) >= 0) {
+        const line = pending.slice(0, end).trim();
+        pending = pending.slice(end + 1);
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.error) throw new RequestError(502, 'The local model reported a streaming error.');
+        if (typeof event.message?.content === 'string') yield event.message.content;
+        if (event.done) complete = true;
+      }
+      if (pending.length > 64_000) throw new RequestError(502, 'The local model returned an oversized event.');
+      if (complete) return;
+    }
+    throw new RequestError(502, 'The local model stream closed before it finished.');
+  };
+  return ask;
 }
 
-function toWav(bytes, ffmpeg, seconds = 20) {
+function toWav(bytes, ffmpeg, seconds = 20, signal) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
       '-i', 'pipe:0', '-t', String(seconds), '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le',
       '-f', 's16le', 'pipe:1',
-    ], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, timeout: 12_000 });
+    ], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, timeout: 12_000, signal });
     const chunks = [];
     child.stdout.on('data', (chunk) => chunks.push(chunk));
     child.stdin.on('error', () => {});
@@ -88,26 +121,26 @@ function toWav(bytes, ffmpeg, seconds = 20) {
 
 export function whisper(port, ffmpeg = 'ffmpeg') {
   const endpoint = localURL(port, '/inference');
-  return async (bytes, language) => {
-    const wave = await toWav(bytes, ffmpeg);
+  return async (bytes, language, signal) => {
+    const wave = await toWav(bytes, ffmpeg, 20, signal);
     const form = new FormData();
     form.set('file', new Blob([wave], { type: 'audio/wav' }), 'speech.wav');
     form.set('response_format', 'json');
     form.set('language', language);
-    const result = await localRequest(endpoint, form);
+    const result = await localRequest(endpoint, form, signal);
     return typeof result.text === 'string' ? result.text.trim().slice(0, 2000) : '';
   };
 }
 
 export function piper(port, voices = {}, ffmpeg = 'ffmpeg') {
   const endpoint = localURL(port, '/synthesize');
-  return async (text, language) => {
+  return async (text, language, signal) => {
     let audio;
     try {
       const response = await fetch(endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: text.slice(0, 800), voice: voices[language] }),
-        redirect: 'error', signal: AbortSignal.timeout(30_000),
+        redirect: 'error', signal: withTimeout(signal, 30_000),
       });
       if (!response.ok || !response.body) throw new Error('Piper did not return audio.');
       let size = 0;
@@ -121,7 +154,7 @@ export function piper(port, voices = {}, ffmpeg = 'ffmpeg') {
     } catch {
       throw new RequestError(502, 'The local Piper service did not return speech.');
     }
-    return toWav(audio, ffmpeg, 45);
+    return toWav(audio, ffmpeg, 45, signal);
   };
 }
 
@@ -159,7 +192,7 @@ export async function body(req, allowed) {
   return Buffer.concat(chunks);
 }
 
-export async function answer({ message, history = [], ask }) {
+export async function answer({ message, history = [], ask, signal }) {
   const action = localCommand(message);
   if (action) return action;
   if (!ask) return {
@@ -167,7 +200,7 @@ export async function answer({ message, history = [], ask }) {
     reply: 'Local conversation is off. You can still set a timer, ask the time, or type “help”.',
   };
   return {
-    reply: await ask([...history, { role: 'user', content: message }]),
+    reply: await ask([...history, { role: 'user', content: message }], signal),
     source: 'ollama',
   };
 }
