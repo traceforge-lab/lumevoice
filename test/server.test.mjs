@@ -27,7 +27,7 @@ test('browser and local command mode work without external services', async (t) 
   const root = await instance(t);
   assert.match(await (await fetch(root)).text(), /<h1>LumeVoice<\/h1>/);
   assert.deepEqual(await (await fetch(`${root}/api/status`)).json(), {
-    conversation: false, microphone: false, protocol: 1,
+    conversation: false, microphone: false, speaker: false, protocol: 1,
   });
   const res = await post(root, { message: 'what time is it?' });
   assert.equal(res.status, 200);
@@ -62,4 +62,19 @@ test('rejects cross-origin requests and accepts local audio', async (t) => {
     method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: 'recording',
   });
   assert.deepEqual(await res.json(), { text: 'Olá' });
+});
+
+test('serves synthesized audio only through the local origin', async (t) => {
+  const root = await instance(t, { speak: async (message, language) => {
+    assert.equal(message, 'Olá');
+    assert.equal(language, 'pt');
+    return Buffer.from('wave');
+  } });
+  const res = await fetch(`${root}/api/speak?language=pt`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Olá' }),
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^audio\/wav/);
+  assert.equal(await res.text(), 'wave');
 });

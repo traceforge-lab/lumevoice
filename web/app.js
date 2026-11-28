@@ -9,6 +9,9 @@ let recorder = null;
 let busy = false;
 let deadline = 0;
 let timerId;
+let piperEnabled = false;
+let speechController;
+let playback;
 
 async function request(url, options) {
   const response = await fetch(url, options);
@@ -26,8 +29,40 @@ function append(speaker, text) {
   log.scrollTop = log.scrollHeight;
 }
 
-function say(text) {
+function stopSpeech() {
+  speechController?.abort();
+  speechController = undefined;
+  playback?.stop();
+  window.speechSynthesis?.cancel();
+}
+
+async function say(text) {
   if (!element('speak').checked) return;
+  stopSpeech();
+  if (piperEnabled) {
+    const controller = new AbortController();
+    speechController = controller;
+    try {
+      const response = await fetch(`/api/speak?language=${language.value}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: text.slice(0, 800) }), signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('The local Piper service could not read the reply.');
+      const audioBlob = await response.blob();
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(audioBlob);
+      const audio = new Audio(url);
+      const stop = () => { audio.pause(); URL.revokeObjectURL(url); playback = undefined; };
+      playback = { stop };
+      audio.onended = stop;
+      audio.onerror = stop;
+      try { await audio.play(); }
+      catch (error) { if (playback?.stop === stop) stop(); throw error; }
+    } catch (error) {
+      if (!controller.signal.aborted) notice.textContent = error.message;
+    }
+    return;
+  }
   const voices = window.speechSynthesis?.getVoices() ?? [];
   const matching = voices.filter(voice => voice.localService && voice.lang.toLowerCase().split('-')[0] === language.value);
   const voice = matching.find(item => item.lang.toLowerCase() === 'pt-pt') ?? matching[0];
@@ -59,7 +94,7 @@ function startTimer(seconds) {
 }
 
 element('cancel').onclick = () => { clearInterval(timerId); element('timer').hidden = true; };
-element('clear').onclick = () => { history = []; log.replaceChildren(); notice.textContent = ''; };
+element('clear').onclick = () => { stopSpeech(); history = []; log.replaceChildren(); notice.textContent = ''; };
 element('composer').onsubmit = async (event) => {
   event.preventDefault();
   const message = input.value.trim();
@@ -88,6 +123,7 @@ element('composer').onsubmit = async (event) => {
 
 record.onclick = async () => {
   if (recorder?.state === 'recording') { recorder.stop(); return; }
+  stopSpeech();
   record.disabled = true;
   let stream;
   try {
@@ -109,6 +145,7 @@ record.onclick = async () => {
         });
         if (text) input.value = text;
         notice.textContent = text ? 'Review the transcript and press Send.' : 'No speech was detected.';
+        if (text && element('send-voice').checked && !busy) element('composer').requestSubmit();
         input.focus();
       } catch (error) { notice.textContent = error.message; }
       finally { record.disabled = false; }
@@ -126,7 +163,9 @@ record.onclick = async () => {
   }
 };
 
-request('/api/status').then(({ conversation, microphone }) => {
+request('/api/status').then(({ conversation, microphone, speaker }) => {
+  piperEnabled = speaker;
   element('connection').textContent = `${conversation ? 'Local conversation enabled' : 'Local commands ready'} · ${microphone ? 'Microphone enabled' : 'Text input'}`;
   record.disabled = !microphone || !navigator.mediaDevices || !window.MediaRecorder;
+  element('send-voice').disabled = record.disabled;
 }).catch(error => { element('connection').textContent = error.message; });

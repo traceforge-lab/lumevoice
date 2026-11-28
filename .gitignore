@@ -1,4 +1,7 @@
 node_modules/
+.venv/
 *.log
 .env
 models/
+firmware/**/device_config.h
+*.pem

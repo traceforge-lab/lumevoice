@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { createDeviceServer } from './device.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
@@ -12,7 +13,7 @@ const audioTypes = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav']
 const languages = new Set(['en', 'pt', 'es', 'fr', 'de', 'it']);
 const limit = 4 * 1024 * 1024;
 
-class RequestError extends Error {
+export class RequestError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
@@ -59,11 +60,11 @@ export function ollama(model, port = 11434) {
   };
 }
 
-function toWav(bytes, ffmpeg) {
+function toWav(bytes, ffmpeg, seconds = 20) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
-      '-i', 'pipe:0', '-t', '20', '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le',
+      '-i', 'pipe:0', '-t', String(seconds), '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le',
       '-f', 's16le', 'pipe:1',
     ], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, timeout: 12_000 });
     const chunks = [];
@@ -98,6 +99,32 @@ export function whisper(port, ffmpeg = 'ffmpeg') {
   };
 }
 
+export function piper(port, voices = {}, ffmpeg = 'ffmpeg') {
+  const endpoint = localURL(port, '/synthesize');
+  return async (text, language) => {
+    let audio;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text.slice(0, 800), voice: voices[language] }),
+        redirect: 'error', signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok || !response.body) throw new Error('Piper did not return audio.');
+      let size = 0;
+      const chunks = [];
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (size > 8 * 1024 * 1024) throw new Error('Audio response is too large.');
+        chunks.push(chunk);
+      }
+      audio = Buffer.concat(chunks);
+    } catch {
+      throw new RequestError(502, 'The local Piper service did not return speech.');
+    }
+    return toWav(audio, ffmpeg, 45);
+  };
+}
+
 export function localCommand(message, now = new Date()) {
   const clean = message.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/[.!?]+$/, '').trim();
   if (/^(?:help|ajuda)$/.test(clean)) {
@@ -122,7 +149,7 @@ export function localCommand(message, now = new Date()) {
   };
 }
 
-async function body(req, allowed) {
+export async function body(req, allowed) {
   if (req.headers['transfer-encoding']) throw new RequestError(411, 'Content-Length is required.');
   const length = Number(req.headers['content-length']);
   if (!Number.isInteger(length) || length < 1) throw new RequestError(400, 'Request body is empty.');
@@ -130,6 +157,19 @@ async function body(req, allowed) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   return Buffer.concat(chunks);
+}
+
+export async function answer({ message, history = [], ask }) {
+  const action = localCommand(message);
+  if (action) return action;
+  if (!ask) return {
+    source: 'local',
+    reply: 'Local conversation is off. You can still set a timer, ask the time, or type “help”.',
+  };
+  return {
+    reply: await ask([...history, { role: 'user', content: message }]),
+    source: 'ollama',
+  };
 }
 
 function chatInput(bytes) {
@@ -146,16 +186,17 @@ function chatInput(bytes) {
   return { message, history: history.map(({ role, content }) => ({ role, content })) };
 }
 
-export function createLume({ ask, transcribe } = {}) {
+export function createLume({ ask, transcribe, speak } = {}) {
   let audioBusy = false;
   let chatBusy = false;
+  let speechBusy = false;
   const server = createServer({ requestTimeout: 15_000 }, async (req, res) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const send = (status, payload, type = 'application/json') => {
       res.writeHead(status, {
         'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+        'Content-Security-Policy': "default-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'",
         'Permissions-Policy': 'microphone=(self), camera=()',
       });
       res.end(type === 'application/json' ? JSON.stringify(payload) : payload);
@@ -172,22 +213,31 @@ export function createLume({ ask, transcribe } = {}) {
         return send(200, await readFile(new URL(`./web/${file}`, import.meta.url)), type);
       }
       if (req.method === 'GET' && path === '/api/status') {
-        return send(200, { conversation: !!ask, microphone: !!transcribe, protocol: 1 });
+        return send(200, { conversation: !!ask, microphone: !!transcribe, speaker: !!speak, protocol: 1 });
       }
       if (req.method === 'POST' && path === '/api/chat') {
         if (req.headers['content-type'] !== 'application/json') throw new RequestError(415, 'Expected JSON.');
         const { message, history } = chatInput(await body(req, 64 * 1024));
         const action = localCommand(message);
         if (action) return send(200, action);
-        if (!ask) {
-          return send(200, { source: 'local', reply: 'Local conversation is off. You can still set a timer, ask the time, or type “help”.' });
-        }
         if (chatBusy) throw new RequestError(429, 'One conversation request is already running.');
         chatBusy = true;
         try {
-          const reply = await ask([...history, { role: 'user', content: message }]);
-          return send(200, { reply, source: 'ollama' });
+          return send(200, await answer({ message, history, ask }));
         } finally { chatBusy = false; }
+      }
+      if (req.method === 'POST' && path === '/api/speak') {
+        if (!speak) throw new RequestError(503, 'Local Piper synthesis is off.');
+        if (speechBusy) throw new RequestError(429, 'Speech synthesis is already running.');
+        if (req.headers['content-type'] !== 'application/json') throw new RequestError(415, 'Expected JSON.');
+        const { message } = chatInput(await body(req, 12 * 1024));
+        const lang = url.searchParams.get('language') ?? 'en';
+        if (!languages.has(lang)) throw new RequestError(415, 'Unsupported speech language.');
+        if (speechBusy) throw new RequestError(429, 'Speech synthesis is already running.');
+        speechBusy = true;
+        try {
+          return send(200, await speak(message, lang), 'audio/wav');
+        } finally { speechBusy = false; }
       }
       if (req.method === 'POST' && path === '/api/transcribe') {
         if (!transcribe) throw new RequestError(503, 'Local microphone transcription is off.');
@@ -210,11 +260,32 @@ export function createLume({ ask, transcribe } = {}) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { LUME_PORT, LUME_MODEL, LUME_OLLAMA_PORT, LUME_WHISPER_PORT } = process.env;
+  const {
+    LUME_PORT, LUME_MODEL, LUME_OLLAMA_PORT, LUME_WHISPER_PORT, LUME_PIPER_PORT,
+    LUME_PIPER_VOICES, LUME_DEVICE_HOST, LUME_DEVICE_PORT, LUME_DEVICE_TOKEN,
+    LUME_DEVICE_CERT, LUME_DEVICE_KEY,
+  } = process.env;
   const ask = LUME_MODEL ? ollama(LUME_MODEL, Number(LUME_OLLAMA_PORT ?? 11434)) : undefined;
   const transcribe = LUME_WHISPER_PORT ? whisper(Number(LUME_WHISPER_PORT)) : undefined;
+  const speak = LUME_PIPER_PORT ? piper(Number(LUME_PIPER_PORT), JSON.parse(LUME_PIPER_VOICES ?? '{}')) : undefined;
   const port = Number(LUME_PORT ?? 8787);
-  createLume({ ask, transcribe }).listen(port, '127.0.0.1', () => {
+  let gateway;
+  if (LUME_DEVICE_HOST) {
+    if (!LUME_DEVICE_CERT || !LUME_DEVICE_KEY || !transcribe || !speak) {
+      throw new Error('Device mode requires TLS certificate and key, Whisper, and Piper.');
+    }
+    gateway = createDeviceServer({
+      cert: await readFile(LUME_DEVICE_CERT), key: await readFile(LUME_DEVICE_KEY),
+      token: LUME_DEVICE_TOKEN, ask, transcribe, speak,
+    });
+  }
+  createLume({ ask, transcribe, speak }).listen(port, '127.0.0.1', () => {
     console.log(`LumeVoice is listening on http://127.0.0.1:${port}`);
   });
+  if (gateway) {
+    const devicePort = Number(LUME_DEVICE_PORT ?? 8788);
+    gateway.listen(devicePort, LUME_DEVICE_HOST, () => {
+      console.log(`LumeVoice device gateway is listening on https://${LUME_DEVICE_HOST}:${devicePort}`);
+    });
+  }
 }
