@@ -58,3 +58,9 @@ arduino-cli compile --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoo
 Open the serial monitor at 115200 baud. Hold the button and say **Set a timer for 30 seconds**, then release. Check the recording LED, reply playback, and timer tone. If the device waits for network time, check NTP. For a gateway error, check the IP, the certificate, the token, and the model services.
 
 Once push-to-talk works, follow the [wake phrase guide](wake-word.md) to activate the device by name.
+
+## Interrupt a spoken reply
+
+Press the button briefly while the speaker is playing a reply. It stops playback and prints `Reply stopped` on the serial console. Release the button before starting another request. A timer accepted with the reply keeps running. The interruption applies once audio is arriving. The request still waits for the server to process speech and prepare an answer.
+
+This interaction was inspired by the [Xiaozhi ESP32 button and conversation states](https://github.com/78/xiaozhi-esp32/blob/main/main/application.cc).

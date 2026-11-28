@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+
+- Press the ESP32 button during a spoken reply to stop playback. A new recording needs a separate press.
+- Check for interruption while reading the audio response, including during network stalls.
+
 ## 0.3.1
 
 - Keep 80 ms of microphone audio in RAM before speech begins to preserve soft initial sounds.

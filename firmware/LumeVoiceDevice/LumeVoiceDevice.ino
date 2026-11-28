@@ -10,6 +10,7 @@
 #include <cstring>
 #include "wake_word.h"
 #include "wake_session.h"
+#include "reply_control.h"
 
 #if __has_include("device_config.h")
 #include "device_config.h"
@@ -22,6 +23,7 @@
 #endif
 
 namespace {
+enum class Playback { complete, interrupted, failed };
 constexpr uint32_t sampleRate = 16000;
 constexpr size_t headerBytes = 44;
 constexpr size_t maxSamples = 6 * sampleRate;
@@ -33,6 +35,7 @@ uint8_t *recording;
 uint32_t timerDue;
 bool timerActive;
 bool audioRunning;
+bool consumeReplyButton;
 wake::Mode wakeMode;
 wake::LeadIn leadIn;
 uint32_t wakeMatches;
@@ -108,34 +111,75 @@ size_t capture() {
   return packWav(samples);
 }
 
-bool play(HTTPClient &http) {
+bool replyInterrupted(ReplyControl &control) {
+  return control.interrupted(digitalRead(BUTTON_PIN) == LOW, millis());
+}
+
+Playback readReply(NetworkClient &stream, uint8_t *output, size_t count, ReplyControl &control) {
+  constexpr uint32_t stallTimeout = 5000;
+  uint32_t lastData = millis();
+  while (count) {
+    if (replyInterrupted(control)) return Playback::interrupted;
+    const int available = stream.available();
+    if (available > 0) {
+      const int received = stream.read(output, std::min(count, size_t(available)));
+      if (received > 0) {
+        output += received;
+        count -= received;
+        lastData = millis();
+        continue;
+      }
+    } else if (!stream.connected()) {
+      return Playback::failed;
+    }
+    if (millis() - lastData >= stallTimeout) return Playback::failed;
+    delay(2);
+  }
+  return Playback::complete;
+}
+
+Playback play(HTTPClient &http) {
   const int size = http.getSize();
-  if (size <= int(headerBytes) || size > 1'440'044) return false;
+  if (size <= int(headerBytes) || size > 1'440'044) return Playback::failed;
   auto &stream = http.getStream();
-  stream.setTimeout(5000);
+  ReplyControl control;
   uint8_t wav[headerBytes];
-  if (stream.readBytes(wav, sizeof(wav)) != sizeof(wav)) return false;
+  Playback result = readReply(stream, wav, sizeof(wav), control);
+  if (result != Playback::complete) return result;
   const uint32_t bytes = get32(wav + 40);
   if (memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVEfmt ", 8) ||
       get32(wav + 16) != 16 || get32(wav + 20) != 0x00010001 ||
       get32(wav + 24) != sampleRate || wav[34] != 16 || wav[35] ||
-      memcmp(wav + 36, "data", 4) || bytes % 2 || bytes != uint32_t(size - headerBytes)) return false;
-  if (!startAudio()) return false;
+      memcmp(wav + 36, "data", 4) || bytes % 2 || bytes != uint32_t(size - headerBytes)) return Playback::failed;
+  if (!startAudio()) return Playback::failed;
   int16_t pcm[framesPerBlock];
   int32_t stereo[framesPerBlock * 2];
   uint32_t remaining = bytes;
   while (remaining) {
     const size_t block = min<size_t>(remaining, sizeof(pcm));
-    if (stream.readBytes(reinterpret_cast<uint8_t *>(pcm), block) != block) break;
+    result = readReply(stream, reinterpret_cast<uint8_t *>(pcm), block, control);
+    if (result != Playback::complete) break;
     for (size_t i = 0; i < block / 2; ++i) {
       stereo[i * 2] = stereo[i * 2 + 1] = int32_t(pcm[i]) * outputScale;
     }
-    if (i2s.write(stereo, block * 4) != block * 4) break;
+    if (i2s.write(stereo, block * 4) != block * 4) {
+      result = Playback::failed;
+      break;
+    }
     remaining -= block;
   }
-  delay(100);
+  if (result == Playback::complete) {
+    const uint32_t finish = millis();
+    while (millis() - finish < 100) {
+      if (replyInterrupted(control)) {
+        result = Playback::interrupted;
+        break;
+      }
+      delay(2);
+    }
+  }
   stopAudio();
-  return remaining == 0;
+  return result;
 }
 
 void playTone(uint32_t blocks) {
@@ -177,7 +221,13 @@ void sendTurn(size_t size) {
       timerDue = millis() + uint32_t(seconds) * 1000;
       timerActive = true;
     }
-    if (!play(http)) Serial.println("Playback failed.");
+    const Playback outcome = play(http);
+    if (outcome == Playback::interrupted) {
+      consumeReplyButton = true;
+      Serial.println("Reply stopped. Release the button before recording again.");
+    } else if (outcome == Playback::failed) {
+      Serial.println("Playback failed.");
+    }
   } else {
     Serial.printf("Gateway request failed (%d).\n", result);
   }
@@ -438,15 +488,22 @@ void loop() {
     timerActive = false;
     playTone(12);
   }
+  if (consumeReplyButton) {
+    if (digitalRead(BUTTON_PIN) == LOW) { delay(20); return; }
+    consumeReplyButton = false;
+  }
   if (recording && digitalRead(BUTTON_PIN) == LOW) {
     delay(25);
     if (digitalRead(BUTTON_PIN) == LOW) {
       if (learning) enrollSample();
       else if (wake::canSend(wakeMode)) {
         const size_t size = capture();
+        while (digitalRead(BUTTON_PIN) == LOW) delay(25);
         if (size) sendTurn(size);
       } else Serial.println("Wake test mode: manual recording is paused.");
-      while (digitalRead(BUTTON_PIN) == LOW) delay(25);
+      if (!consumeReplyButton) {
+        while (digitalRead(BUTTON_PIN) == LOW) delay(25);
+      }
     }
   } else if (wakeMode != wake::Mode::off) {
     listenForName();
