@@ -2,6 +2,26 @@
 
 LumeVoice is a self-hosted voice assistant for desktops and future connected devices. It runs with local speech and language models, keeps chat history in the browser tab, and has no API keys or subscriptions. You can try its text commands with Node.js alone.
 
+## At a glance
+
+| Capability | Current scope |
+|---|---|
+| Local commands | Browser timer and time queries |
+| Conversation | Optional local Ollama model |
+| Speech input | Optional local Whisper server |
+| Playback | Browser-reported local system voice |
+| Connected devices | Future work |
+
+```mermaid
+flowchart LR
+ A[Browser] --> B[LumeVoice local service]
+ B --> C[Built-in commands]
+ B --> D[Optional Ollama]
+ B --> E[Optional Whisper]
+```
+
+**Privacy boundary:** keep services on loopback and enable Ollama local-only mode. No latency or recognition-accuracy benchmark is documented here.
+
 ## Get started
 
 Use Node.js 22 or later. From this directory, run:
