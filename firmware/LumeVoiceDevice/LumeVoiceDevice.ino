@@ -6,8 +6,10 @@
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <time.h>
+#include <cstdlib>
 #include <cstring>
 #include "wake_word.h"
+#include "wake_session.h"
 
 #if __has_include("device_config.h")
 #include "device_config.h"
@@ -31,7 +33,11 @@ uint8_t *recording;
 uint32_t timerDue;
 bool timerActive;
 bool audioRunning;
-bool wakeEnabled;
+wake::Mode wakeMode;
+wake::LeadIn leadIn;
+uint32_t wakeMatches;
+uint32_t wakeRejections;
+float wakeThreshold = LUME_WAKE_MAX_DISTANCE;
 bool trained;
 bool learning;
 size_t learningCount;
@@ -55,6 +61,7 @@ bool startAudio() {
 }
 
 void stopAudio() {
+  leadIn.reset();
   if (!audioRunning) return;
   i2s.end();
   audioRunning = false;
@@ -144,6 +151,10 @@ void playTone(uint32_t blocks) {
 }
 
 void sendTurn(size_t size) {
+  if (!wake::canSend(wakeMode)) {
+    Serial.println("Wake test mode: audio was not sent.");
+    return;
+  }
   if (!WiFi.isConnected() || time(nullptr) < 1'700'000'000) {
     Serial.println("Waiting for Wi-Fi and network time.");
     return;
@@ -183,8 +194,8 @@ bool readWakeFrame(int16_t *frame) {
   return true;
 }
 
-// Starts with the first active frame and stops after a pause. The name clip
-// and command use separate recordings; only the latter can be sent.
+// Keep a short lead-in before the first active frame so soft initial sounds
+// survive the level threshold. The name and command use separate recordings.
 size_t collectSpeech(uint32_t waitMs, size_t maxFrames, size_t quietFrames, bool listeningForName) {
   if (!startAudio()) return 0;
   int16_t frame[wake::kFrameSamples];
@@ -197,9 +208,11 @@ size_t collectSpeech(uint32_t waitMs, size_t maxFrames, size_t quietFrames, bool
     const bool active = level >= std::max(65.0f, wakeNoise * 2.8f);
     if (active) ++activeFrames;
     if (!frames && !active) {
+      leadIn.push(frame);
       wakeNoise = 0.97f * wakeNoise + 0.03f * level;
       continue;
     }
+    if (!frames) frames = leadIn.take(output);
     std::copy_n(frame, wake::kFrameSamples, output + frames * wake::kFrameSamples);
     ++frames;
     quiet = active ? 0 : quiet + 1;
@@ -226,14 +239,23 @@ void listenForName() {
     }
     return;
   }
-  const size_t samples = collectSpeech(0, wake::kMaxFrames + 12, 12, true);
+  const size_t samples = collectSpeech(0, wake::kMaxFrames + wake::kLeadInFrames + 12, 12, true);
   if (!samples) return;
   wake::Signature candidate;
   auto *pcm = reinterpret_cast<int16_t *>(recording + headerBytes);
   if (!wake::makeSignature(pcm, samples, candidate)) return;
   const float score = wake::matchScore(candidate, profile.examples);
-  Serial.printf("Wake distance: %.2f\n", score);
-  if (!(score <= LUME_WAKE_MAX_DISTANCE)) return;
+  if (!(score <= wakeThreshold)) {
+    ++wakeRejections;
+    if (wakeMode == wake::Mode::test) Serial.printf("Ignored (distance %.2f, threshold %.2f).\n", score, wakeThreshold);
+    return;
+  }
+  ++wakeMatches;
+  if (wakeMode == wake::Mode::test) {
+    Serial.printf("Wake matched (distance %.2f). No audio sent.\n", score);
+    playTone(5);
+    return;
+  }
   Serial.println("Wake detected. Speak after the tone.");
   playTone(5);
   digitalWrite(RECORD_LED_PIN, HIGH);
@@ -247,20 +269,46 @@ void readProfile() {
   Preferences prefs;
   if (!prefs.begin("lume-wake", true)) return;
   trained = prefs.getBytes("profile", &profile, sizeof(profile)) == sizeof(profile) && profile.format == wakeFormat;
-  wakeEnabled = trained && prefs.getBool("enabled", false);
+  wakeMode = trained && prefs.getBool("enabled", false) ? wake::Mode::live : wake::Mode::off;
+  const float savedThreshold = prefs.getFloat("threshold", LUME_WAKE_MAX_DISTANCE);
+  if (savedThreshold >= 0.15f && savedThreshold <= 1.50f) wakeThreshold = savedThreshold;
   prefs.end();
 }
 
-void setWake(bool enabled) {
+void setWake(wake::Mode mode) {
   Preferences prefs;
+  bool saved = false;
   if (prefs.begin("lume-wake", false)) {
-    prefs.putBool("enabled", enabled);
+    saved = prefs.putBool("enabled", mode == wake::Mode::live) == sizeof(bool);
     prefs.end();
   }
-  wakeEnabled = enabled;
+  if (!saved) Serial.println("Could not save wake mode for the next boot.");
+  wakeMode = mode;
   waitingForQuiet = false;
-  if (!enabled) stopAudio();
-  Serial.println(wakeEnabled ? "Wake listening enabled." : "Wake listening disabled.");
+  stopAudio();
+  if (mode == wake::Mode::test) {
+    wakeMatches = wakeRejections = 0;
+    Serial.println("Wake test mode: speak the name or another phrase. No audio is sent.");
+  } else {
+    Serial.println(mode == wake::Mode::live ? "Wake listening enabled." : "Wake listening disabled.");
+  }
+}
+
+void setThreshold(const char *argument) {
+  char *end;
+  const float value = strtof(argument, &end);
+  if (end == argument || *end || !(value >= 0.15f && value <= 1.50f)) {
+    Serial.println("Use a number between 0.15 and 1.50, for example: wake threshold 0.48");
+    return;
+  }
+  Preferences prefs;
+  bool saved = false;
+  if (prefs.begin("lume-wake", false)) {
+    saved = prefs.putFloat("threshold", value) == sizeof(float);
+    prefs.end();
+  }
+  wakeThreshold = value;
+  Serial.printf("Wake threshold: %.2f%s\n", wakeThreshold, saved ? "" : " (this session only)");
 }
 
 void enrollSample() {
@@ -297,29 +345,39 @@ void enrollSample() {
 void serialControls() {
   static char line[24];
   static size_t length;
+  static bool overflow;
   while (Serial.available()) {
     const char ch = static_cast<char>(Serial.read());
     if (ch == '\r') continue;
     if (ch != '\n') {
       if (length < sizeof(line) - 1) line[length++] = ch;
+      else overflow = true;
       continue;
     }
     line[length] = 0;
     length = 0;
+    if (overflow) {
+      overflow = false;
+      Serial.println("Wake command too long.");
+      continue;
+    }
     if (strcmp(line, "wake learn") == 0) {
-      setWake(false);
+      setWake(wake::Mode::off);
       learning = true;
       learningCount = 0;
       Serial.println("Hold the button, say just the name, and release. Repeat three times.");
     } else if (strcmp(line, "wake on") == 0) {
-      if (trained && !learning) setWake(true);
+      if (trained && !learning) setWake(wake::Mode::live);
+      else Serial.println("Complete wake learn first.");
+    } else if (strcmp(line, "wake test") == 0) {
+      if (trained && !learning) setWake(wake::Mode::test);
       else Serial.println("Complete wake learn first.");
     } else if (strcmp(line, "wake off") == 0) {
       learning = false;
-      setWake(false);
+      setWake(wake::Mode::off);
     } else if (strcmp(line, "wake clear") == 0) {
       learning = false;
-      setWake(false);
+      setWake(wake::Mode::off);
       Preferences prefs;
       if (prefs.begin("lume-wake", false)) {
         const bool removed = !prefs.isKey("profile") || prefs.remove("profile");
@@ -335,11 +393,15 @@ void serialControls() {
       } else {
         Serial.println("Could not open wake storage.");
       }
+    } else if (strncmp(line, "wake threshold ", 15) == 0) {
+      setThreshold(line + 15);
     } else if (strcmp(line, "wake status") == 0) {
-      Serial.printf("Wake: %s; examples: %s; enrollment: %s\n",
-                    wakeEnabled ? "on" : "off", trained ? "saved" : "empty", learning ? "active" : "off");
+      const char *mode = wakeMode == wake::Mode::test ? "test" : wakeMode == wake::Mode::live ? "on" : "off";
+      Serial.printf("Wake: %s; examples: %s; enrollment: %s; threshold: %.2f; matched: %lu; ignored: %lu\n",
+                    mode, trained ? "saved" : "empty", learning ? "active" : "off",
+                    wakeThreshold, static_cast<unsigned long>(wakeMatches), static_cast<unsigned long>(wakeRejections));
     } else {
-      Serial.println("Commands: wake learn, wake on, wake off, wake status, wake clear");
+      Serial.println("Commands: wake learn, wake test, wake on, wake off, wake status, wake threshold, wake clear");
     }
   }
 }
@@ -380,13 +442,13 @@ void loop() {
     delay(25);
     if (digitalRead(BUTTON_PIN) == LOW) {
       if (learning) enrollSample();
-      else {
+      else if (wake::canSend(wakeMode)) {
         const size_t size = capture();
         if (size) sendTurn(size);
-      }
+      } else Serial.println("Wake test mode: manual recording is paused.");
       while (digitalRead(BUTTON_PIN) == LOW) delay(25);
     }
-  } else if (wakeEnabled) {
+  } else if (wakeMode != wake::Mode::off) {
     listenForName();
   }
   if (!audioRunning) delay(20);

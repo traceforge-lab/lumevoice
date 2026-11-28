@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Keep 80 ms of microphone audio in RAM before speech begins to preserve soft initial sounds.
+- Add `wake test` to check wake matches locally without sending any audio, including manual button recordings.
+- Add local match counts and an adjustable threshold on the USB serial console.
+
 ## 0.3.0
 
 - Add optional on-device activation with a personally enrolled phrase, such as “Pisco”.

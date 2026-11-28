@@ -1,4 +1,5 @@
 #include "../firmware/LumeVoiceDevice/wake_word.h"
+#include "../firmware/LumeVoiceDevice/wake_session.h"
 
 #include <cassert>
 #include <vector>
@@ -41,4 +42,27 @@ int main() {
   assert(!wake::makeSignature(longPhrase.data(), longPhrase.size(), unused));
   assert(!wake::makeSignature(silence.data(), silence.size(), unused));
   assert(!wake::makeSignature(tooShort.data(), tooShort.size(), unused));
+
+  wake::LeadIn lead;
+  int16_t chunk[wake::kFrameSamples];
+  int16_t result[wake::kLeadInFrames * wake::kFrameSamples];
+  assert(lead.take(result) == 0);
+  std::fill_n(chunk, wake::kFrameSamples, 7);
+  lead.push(chunk);
+  assert(lead.take(result) == 1 && result[0] == 7);
+  for (int16_t i = 1; i <= 7; ++i) {
+    std::fill_n(chunk, wake::kFrameSamples, i);
+    lead.push(chunk);
+  }
+  assert(lead.take(result) == wake::kLeadInFrames);
+  for (size_t i = 0; i < wake::kLeadInFrames; ++i) {
+    assert(result[i * wake::kFrameSamples] == 4 + int(i));
+    assert(result[(i + 1) * wake::kFrameSamples - 1] == 4 + int(i));
+  }
+  lead.push(chunk);
+  lead.reset();
+  assert(lead.take(result) == 0);
+  assert(!wake::canSend(wake::Mode::test));
+  assert(wake::canSend(wake::Mode::live));
+  assert(wake::canSend(wake::Mode::off));
 }
