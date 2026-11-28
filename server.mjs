@@ -1,0 +1,220 @@
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html']],
+  ['/app.js', ['app.js', 'text/javascript']],
+  ['/style.css', ['style.css', 'text/css']],
+]);
+const audioTypes = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav']);
+const languages = new Set(['en', 'pt', 'es', 'fr', 'de', 'it']);
+const limit = 4 * 1024 * 1024;
+
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function localURL(port, path) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid service port.');
+  return new URL(path, `http://127.0.0.1:${port}`);
+}
+
+async function localRequest(url, body) {
+  try {
+    const response = await fetch(url, {
+      method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body),
+      headers: body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
+      redirect: 'error', signal: AbortSignal.timeout(90_000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch {
+    throw new RequestError(502, 'The local speech or model service did not answer. Check that it is running.');
+  }
+}
+
+export function ollama(model, port = 11434) {
+  if (!/^[a-zA-Z0-9][\w./:-]{0,100}$/.test(model) || /cloud/i.test(model)) {
+    throw new Error('Select a downloaded Ollama model.');
+  }
+  const endpoint = localURL(port, '/api/chat');
+  return async (messages) => {
+    const result = await localRequest(endpoint, {
+      model, stream: false, think: false, options: { num_predict: 256 },
+      messages: [{
+        role: 'system',
+        content: 'You are LumeVoice, a concise voice assistant. Reply in the user’s language. Say when you are unsure. You cannot access devices, tools, or the internet.',
+      }, ...messages],
+    });
+    const answer = result.message?.content;
+    if (typeof answer !== 'string' || !answer.trim()) {
+      throw new RequestError(502, 'The local model returned an empty answer.');
+    }
+    return answer.trim().slice(0, 4000);
+  };
+}
+
+function toWav(bytes, ffmpeg) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, [
+      '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
+      '-i', 'pipe:0', '-t', '20', '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le',
+      '-f', 's16le', 'pipe:1',
+    ], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, timeout: 12_000 });
+    const chunks = [];
+    child.stdout.on('data', (chunk) => chunks.push(chunk));
+    child.stdin.on('error', () => {});
+    child.on('error', () => reject(new RequestError(503, 'FFmpeg could not start.')));
+    child.on('close', (code) => {
+      if (code !== 0 || !chunks.length) {
+        reject(new RequestError(422, 'Unable to decode the recording.'));
+        return;
+      }
+      const pcm = Buffer.concat(chunks);
+      const header = Buffer.from('524946460000000057415645666d74201000000001000100803e0000007d0000020010006461746100000000', 'hex');
+      header.writeUInt32LE(pcm.length + 36, 4);
+      header.writeUInt32LE(pcm.length, 40);
+      resolve(Buffer.concat([header, pcm]));
+    });
+    child.stdin.end(bytes);
+  });
+}
+
+export function whisper(port, ffmpeg = 'ffmpeg') {
+  const endpoint = localURL(port, '/inference');
+  return async (bytes, language) => {
+    const wave = await toWav(bytes, ffmpeg);
+    const form = new FormData();
+    form.set('file', new Blob([wave], { type: 'audio/wav' }), 'speech.wav');
+    form.set('response_format', 'json');
+    form.set('language', language);
+    const result = await localRequest(endpoint, form);
+    return typeof result.text === 'string' ? result.text.trim().slice(0, 2000) : '';
+  };
+}
+
+export function localCommand(message, now = new Date()) {
+  const clean = message.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/[.!?]+$/, '').trim();
+  if (/^(?:help|ajuda)$/.test(clean)) {
+    return { reply: 'Try “set a timer for 30 seconds” or “what time is it?”', source: 'local' };
+  }
+  if (/^(?:what time is it|que horas sao)$/.test(clean)) {
+    const pt = clean.startsWith('que');
+    const time = now.toLocaleTimeString(pt ? 'pt-PT' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+    return { reply: pt ? `São ${time}.` : `It’s ${time}.`, source: 'local' };
+  }
+  const timer = /^(?:set (?:a )?timer for|timer|temporizador(?: de)?|poe um temporizador de) (\d{1,4}) (seconds?|minutes?|segundos?|minutos?)$/.exec(clean);
+  if (!timer) return null;
+  const [, amount, unit] = timer;
+  const seconds = Number(amount) * (unit.startsWith('minut') ? 60 : 1);
+  if (seconds < 1 || seconds > 7200) {
+    return { reply: 'Choose a duration between 1 second and 2 hours.', source: 'local' };
+  }
+  const pt = /^(?:temporizador|poe)/.test(clean);
+  return {
+    reply: pt ? `Temporizador de ${amount} ${unit} iniciado.` : `Timer set for ${amount} ${unit}.`,
+    source: 'local', action: { type: 'timer', seconds },
+  };
+}
+
+async function body(req, allowed) {
+  if (req.headers['transfer-encoding']) throw new RequestError(411, 'Content-Length is required.');
+  const length = Number(req.headers['content-length']);
+  if (!Number.isInteger(length) || length < 1) throw new RequestError(400, 'Request body is empty.');
+  if (length > allowed) throw new RequestError(413, 'Request body is too large.');
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+function chatInput(bytes) {
+  let data;
+  try { data = JSON.parse(bytes.toString('utf8')); }
+  catch { throw new RequestError(400, 'Invalid JSON.'); }
+  const message = typeof data?.message === 'string' ? data.message.trim() : '';
+  const history = data?.history ?? [];
+  if (!message || message.length > 2000 || !Array.isArray(history) || history.length > 8 ||
+      !history.every(item => ['user', 'assistant'].includes(item?.role) &&
+        typeof item.content === 'string' && item.content.length <= 4000)) {
+    throw new RequestError(400, 'Invalid message or conversation history.');
+  }
+  return { message, history: history.map(({ role, content }) => ({ role, content })) };
+}
+
+export function createLume({ ask, transcribe } = {}) {
+  let audioBusy = false;
+  let chatBusy = false;
+  const server = createServer({ requestTimeout: 15_000 }, async (req, res) => {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const send = (status, payload, type = 'application/json') => {
+      res.writeHead(status, {
+        'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+        'Permissions-Policy': 'microphone=(self), camera=()',
+      });
+      res.end(type === 'application/json' ? JSON.stringify(payload) : payload);
+    };
+    try {
+      if (req.headers.host !== new URL(origin).host || (req.headers.origin && req.headers.origin !== origin)) {
+        throw new RequestError(403, 'Open LumeVoice at its 127.0.0.1 address.');
+      }
+      const url = new URL(req.url, origin);
+      const path = url.pathname;
+      const asset = assets.get(path);
+      if (req.method === 'GET' && asset) {
+        const [file, type] = asset;
+        return send(200, await readFile(new URL(`./web/${file}`, import.meta.url)), type);
+      }
+      if (req.method === 'GET' && path === '/api/status') {
+        return send(200, { conversation: !!ask, microphone: !!transcribe, protocol: 1 });
+      }
+      if (req.method === 'POST' && path === '/api/chat') {
+        if (req.headers['content-type'] !== 'application/json') throw new RequestError(415, 'Expected JSON.');
+        const { message, history } = chatInput(await body(req, 64 * 1024));
+        const action = localCommand(message);
+        if (action) return send(200, action);
+        if (!ask) {
+          return send(200, { source: 'local', reply: 'Local conversation is off. You can still set a timer, ask the time, or type “help”.' });
+        }
+        if (chatBusy) throw new RequestError(429, 'One conversation request is already running.');
+        chatBusy = true;
+        try {
+          const reply = await ask([...history, { role: 'user', content: message }]);
+          return send(200, { reply, source: 'ollama' });
+        } finally { chatBusy = false; }
+      }
+      if (req.method === 'POST' && path === '/api/transcribe') {
+        if (!transcribe) throw new RequestError(503, 'Local microphone transcription is off.');
+        if (audioBusy) throw new RequestError(429, 'One recording is already being transcribed.');
+        const type = req.headers['content-type']?.split(';')[0];
+        const lang = url.searchParams.get('language') ?? 'en';
+        if (!audioTypes.has(type) || !languages.has(lang)) throw new RequestError(415, 'Unsupported audio format or language.');
+        audioBusy = true;
+        try {
+          const text = await transcribe(await body(req, limit), lang);
+          return send(200, { text });
+        } finally { audioBusy = false; }
+      }
+      return send(404, { error: 'Not found.' });
+    } catch (error) {
+      if (!res.destroyed) return send(error.status || 500, { error: error.status ? error.message : 'Local server error.' });
+    }
+  });
+  return server;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const { LUME_PORT, LUME_MODEL, LUME_OLLAMA_PORT, LUME_WHISPER_PORT } = process.env;
+  const ask = LUME_MODEL ? ollama(LUME_MODEL, Number(LUME_OLLAMA_PORT ?? 11434)) : undefined;
+  const transcribe = LUME_WHISPER_PORT ? whisper(Number(LUME_WHISPER_PORT)) : undefined;
+  const port = Number(LUME_PORT ?? 8787);
+  createLume({ ask, transcribe }).listen(port, '127.0.0.1', () => {
+    console.log(`LumeVoice is listening on http://127.0.0.1:${port}`);
+  });
+}
