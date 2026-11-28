@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Add optional full-duplex audio on the ESP32-S3 during replies, using the ESP-SR echo canceller and a digital reference of the speaker signal.
+- Allow the local wake phrase to interrupt spoken replies and open a fresh request after the existing tone.
+- Keep microphone audio local during playback. Button interruption is available if voice interruption is disabled or the echo canceller cannot start.
+
 ## 0.4.0
 
 - Start speaking on ESP32 while Ollama is still generating later parts of the reply. Piper synthesizes the reply in short phrases.

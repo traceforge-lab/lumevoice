@@ -11,6 +11,7 @@
 #include "wake_word.h"
 #include "wake_session.h"
 #include "reply_control.h"
+#include "duplex_audio.h"
 
 #if __has_include("device_config.h")
 #include "device_config.h"
@@ -23,7 +24,7 @@
 #endif
 
 namespace {
-enum class Playback { complete, interrupted, failed };
+enum class Playback { complete, interrupted, voice, failed };
 constexpr uint32_t sampleRate = 16000;
 constexpr size_t headerBytes = 44;
 constexpr size_t maxSamples = 6 * sampleRate;
@@ -31,11 +32,14 @@ constexpr size_t framesPerBlock = 256;
 constexpr int32_t outputScale = 8192;
 constexpr int32_t timerVolume = 1 << 24;
 I2SClass i2s;
+DuplexAudio duplex;
 uint8_t *recording;
 uint32_t timerDue;
 bool timerActive;
 bool audioRunning;
 bool consumeReplyButton;
+bool bargeIn;
+bool triedDuplex;
 wake::Mode wakeMode;
 wake::LeadIn leadIn;
 uint32_t wakeMatches;
@@ -115,10 +119,20 @@ bool replyInterrupted(ReplyControl &control) {
   return control.interrupted(digitalRead(BUTTON_PIN) == LOW, millis());
 }
 
+Playback checkReply(ReplyControl &control) {
+  if (replyInterrupted(control)) return Playback::interrupted;
+  if (duplex.running()) {
+    if (duplex.detected()) return Playback::voice;
+    if (duplex.failed()) return Playback::failed;
+  }
+  return Playback::complete;
+}
+
 Playback readReply(NetworkClient &stream, uint8_t *output, size_t count, ReplyControl &control, uint32_t stallTimeout) {
   uint32_t lastData = millis();
   while (count) {
-    if (replyInterrupted(control)) return Playback::interrupted;
+    const Playback state = checkReply(control);
+    if (state != Playback::complete) return state;
     const int available = stream.available();
     if (available > 0) {
       const int received = stream.read(output, std::min(count, size_t(available)));
@@ -139,23 +153,49 @@ Playback readReply(NetworkClient &stream, uint8_t *output, size_t count, ReplyCo
 
 Playback playPcm(NetworkClient &stream, uint32_t remaining, ReplyControl &control) {
   if (!startAudio()) return Playback::failed;
+  if (!triedDuplex && wake::duplexEnabled(wakeMode, trained, bargeIn)) {
+    triedDuplex = true;
+    if (!duplex.begin(i2s, profile.examples, wakeThreshold, outputScale)) {
+      Serial.println("Echo canceller unavailable; button interruption remains active.");
+    }
+  }
   int16_t pcm[framesPerBlock];
   int32_t stereo[framesPerBlock * 2];
   while (remaining) {
     const size_t block = min<size_t>(remaining, sizeof(pcm));
     const Playback result = readReply(stream, reinterpret_cast<uint8_t *>(pcm), block, control, 5000);
     if (result != Playback::complete) return result;
-    for (size_t i = 0; i < block / 2; ++i) {
-      stereo[i * 2] = stereo[i * 2 + 1] = int32_t(pcm[i]) * outputScale;
+    if (duplex.running()) {
+      const auto *bytes = reinterpret_cast<const uint8_t *>(pcm);
+      size_t written = 0;
+      while (written < block) {
+        const Playback state = checkReply(control);
+        if (state != Playback::complete) return state;
+        written += duplex.enqueue(bytes + written, block - written);
+      }
+    } else {
+      for (size_t i = 0; i < block / 2; ++i) {
+        stereo[i * 2] = stereo[i * 2 + 1] = int32_t(pcm[i]) * outputScale;
+      }
+      if (i2s.write(stereo, block * 4) != block * 4) return Playback::failed;
     }
-    if (i2s.write(stereo, block * 4) != block * 4) return Playback::failed;
     remaining -= block;
   }
   return Playback::complete;
 }
 
 Playback finishPlayback(Playback result, ReplyControl &control) {
-  if (result == Playback::complete && audioRunning) {
+  if (duplex.running()) {
+    if (result == Playback::complete) {
+      duplex.finish();
+      while (!duplex.done() && result == Playback::complete) {
+        result = checkReply(control);
+        delay(2);
+      }
+      if (result == Playback::complete) result = checkReply(control);
+    }
+    duplex.stop();
+  } else if (result == Playback::complete && audioRunning) {
     const uint32_t finish = millis();
     while (millis() - finish < 100) {
       if (replyInterrupted(control)) {
@@ -249,18 +289,19 @@ int postTurn(HTTPClient &http, WiFiClientSecure &client, size_t size, const char
   return http.POST(recording, size);
 }
 
-void sendTurn(size_t size) {
+Playback exchangeTurn(size_t size) {
   if (!wake::canSend(wakeMode)) {
     Serial.println("Wake test mode: audio was not sent.");
-    return;
+    return Playback::failed;
   }
   if (!WiFi.isConnected() || time(nullptr) < 1'700'000'000) {
     Serial.println("Waiting for Wi-Fi and network time.");
-    return;
+    return Playback::failed;
   }
   WiFiClientSecure client;
   client.setCACert(GATEWAY_CA);
   HTTPClient http;
+  triedDuplex = false;
   bool streaming = true;
   int result = postTurn(http, client, size, "/v2");
   if (result == HTTP_CODE_NOT_FOUND) {
@@ -268,9 +309,10 @@ void sendTurn(size_t size) {
     streaming = false;
     result = postTurn(http, client, size, "/v1");
   }
+  Playback outcome = Playback::failed;
   if (result == HTTP_CODE_OK) {
     if (!streaming) setTimer(http.header("X-Lume-Timer-Seconds").toInt());
-    const Playback outcome = streaming ? playStream(http) : playWav(http);
+    outcome = streaming ? playStream(http) : playWav(http);
     if (outcome == Playback::interrupted) {
       consumeReplyButton = true;
       Serial.println("Reply stopped. Release the button before recording again.");
@@ -281,6 +323,8 @@ void sendTurn(size_t size) {
     Serial.printf("Gateway request failed (%d).\n", result);
   }
   http.end();
+  client.stop();
+  return outcome;
 }
 
 bool readWakeFrame(int16_t *frame) {
@@ -355,13 +399,25 @@ void listenForName() {
     playTone(5);
     return;
   }
+  sendTurn(captureWakeRequest());
+}
+
+size_t captureWakeRequest() {
   Serial.println("Wake detected. Speak after the tone.");
   playTone(5);
   digitalWrite(RECORD_LED_PIN, HIGH);
   const size_t command = collectSpeech(4000, maxSamples / wake::kFrameSamples, 32, false);
   digitalWrite(RECORD_LED_PIN, LOW);
   stopAudio();
-  if (command) sendTurn(packWav(command));
+  return command ? packWav(command) : 0;
+}
+
+void sendTurn(size_t size) {
+  while (size && exchangeTurn(size) == Playback::voice) {
+    Serial.println("Wake phrase interrupted the reply.");
+    ++wakeMatches;
+    size = captureWakeRequest();
+  }
 }
 
 void readProfile() {
@@ -369,9 +425,22 @@ void readProfile() {
   if (!prefs.begin("lume-wake", true)) return;
   trained = prefs.getBytes("profile", &profile, sizeof(profile)) == sizeof(profile) && profile.format == wakeFormat;
   wakeMode = trained && prefs.getBool("enabled", false) ? wake::Mode::live : wake::Mode::off;
+  bargeIn = prefs.getBool("barge", false);
   const float savedThreshold = prefs.getFloat("threshold", LUME_WAKE_MAX_DISTANCE);
   if (savedThreshold >= 0.15f && savedThreshold <= 1.50f) wakeThreshold = savedThreshold;
   prefs.end();
+}
+
+void setBargeIn(bool enabled) {
+  Preferences prefs;
+  bool saved = false;
+  if (prefs.begin("lume-wake", false)) {
+    saved = prefs.putBool("barge", enabled) == sizeof(bool);
+    prefs.end();
+  }
+  bargeIn = enabled;
+  Serial.printf("Voice interruption %s%s.\n", enabled ? "on" : "off",
+                saved ? "" : " (this session only)");
 }
 
 void setWake(wake::Mode mode) {
@@ -474,6 +543,10 @@ void serialControls() {
     } else if (strcmp(line, "wake off") == 0) {
       learning = false;
       setWake(wake::Mode::off);
+    } else if (strcmp(line, "wake barge on") == 0) {
+      setBargeIn(true);
+    } else if (strcmp(line, "wake barge off") == 0) {
+      setBargeIn(false);
     } else if (strcmp(line, "wake clear") == 0) {
       learning = false;
       setWake(wake::Mode::off);
@@ -496,11 +569,12 @@ void serialControls() {
       setThreshold(line + 15);
     } else if (strcmp(line, "wake status") == 0) {
       const char *mode = wakeMode == wake::Mode::test ? "test" : wakeMode == wake::Mode::live ? "on" : "off";
-      Serial.printf("Wake: %s; examples: %s; enrollment: %s; threshold: %.2f; matched: %lu; ignored: %lu\n",
+      Serial.printf("Wake: %s; examples: %s; enrollment: %s; threshold: %.2f; barge: %s; matched: %lu; ignored: %lu\n",
                     mode, trained ? "saved" : "empty", learning ? "active" : "off",
-                    wakeThreshold, static_cast<unsigned long>(wakeMatches), static_cast<unsigned long>(wakeRejections));
+                    wakeThreshold, bargeIn ? "on" : "off",
+                    static_cast<unsigned long>(wakeMatches), static_cast<unsigned long>(wakeRejections));
     } else {
-      Serial.println("Commands: wake learn, wake test, wake on, wake off, wake status, wake threshold, wake clear");
+      Serial.println("Commands: wake learn, wake test, wake on, wake off, wake status, wake threshold, wake clear, wake barge on/off");
     }
   }
 }

@@ -19,6 +19,7 @@ The wake phrase is disabled before enrollment. The button still starts a manual 
 | `wake off` | Stop wake listening or cancel enrollment. |
 | `wake status` | Show the mode, enrollment, threshold, and matched and ignored clips. |
 | `wake threshold 0.48` | Change the matching threshold and save it for the next boot. Use a decimal point. |
+| `wake barge on` / `wake barge off` | Enable or disable listening for the wake phrase during replies with [local echo cancellation](esp32-s3.md#interrupt-by-voice). Requires `wake on` to take effect. |
 | `wake clear` | Stop listening and delete the stored templates. |
 
 ## Verify on your board

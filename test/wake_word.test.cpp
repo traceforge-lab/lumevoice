@@ -1,5 +1,6 @@
 #include "../firmware/LumeVoiceDevice/wake_word.h"
 #include "../firmware/LumeVoiceDevice/wake_session.h"
+#include "../firmware/LumeVoiceDevice/duplex_keyword.h"
 
 #include <cassert>
 #include <vector>
@@ -65,4 +66,30 @@ int main() {
   assert(!wake::canSend(wake::Mode::test));
   assert(wake::canSend(wake::Mode::live));
   assert(wake::canSend(wake::Mode::off));
+
+  assert(wake::duplexEnabled(wake::Mode::live, true, true));
+  assert(!wake::duplexEnabled(wake::Mode::test, true, true));
+  assert(!wake::duplexEnabled(wake::Mode::off, true, true));
+  assert(!wake::duplexEnabled(wake::Mode::live, false, true));
+  assert(!wake::duplexEnabled(wake::Mode::live, true, false));
+
+  std::vector<int16_t> clip(wake::DuplexKeyword::capacity * wake::kFrameSamples);
+  wake::DuplexKeyword detector(clip.data());
+  auto feed = [&detector](const std::vector<int16_t> &source) {
+    size_t samples = 0;
+    for (size_t i = 0; i < source.size(); i += wake::kFrameSamples) {
+      const size_t ready = detector.push(source.data() + i);
+      if (ready) { assert(!samples); samples = ready; }
+    }
+    return samples;
+  };
+  assert(!feed(silence));
+  assert(!feed(longPhrase));
+  assert(!feed(silence));  // Re-arm only after a quiet gap.
+  auto candidate = phrase(11, enrolled, 1900);
+  candidate.resize(candidate.size() + 12 * wake::kFrameSamples);
+  const size_t ready = feed(candidate);
+  assert(ready > 0);
+  assert(wake::makeSignature(clip.data(), ready, unused));
+  assert(wake::matchScore(unused, profile) < wake::kDefaultMaxDistance);
 }

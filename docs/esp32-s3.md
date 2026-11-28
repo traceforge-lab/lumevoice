@@ -63,6 +63,14 @@ Once push-to-talk works, follow the [wake phrase guide](wake-word.md) to activat
 
 Press the button briefly after the recording has uploaded. With a 0.4 gateway, the device can interrupt the turn while waiting for the first audio or while listening to a reply. It closes the stream and prints `Reply stopped` on the serial console. Release the button before starting another request. A timer already accepted by the device keeps running.
 
-With an older gateway, the device falls back to the buffered API, where interruption is available during playback. The microphone stays paused throughout the reply.
+With an older gateway, the device falls back to the buffered API, where interruption is available during playback.
+
+### Interrupt by voice
+
+Enroll a wake phrase and enable `wake on` first. Then enter `wake barge on` in the USB serial monitor. While the ESP32 is speaking, say the enrolled phrase, such as **Pisco**. Wait for the tone and say the new request. The board closes the previous reply and starts a fresh request after the tone. Use `wake barge off` to return to button-only interruption.
+
+The ESP32 reads the microphone and drives the speaker together. It feeds the speaker's digital PCM into the [Espressif echo canceller](https://docs.espressif.com/projects/esp-sr/en/latest/esp32s3/acoustic_echo_cancellation/README.html) as a reference and checks the cleaned microphone audio locally. The microphone audio from the overlapping period is not sent to the gateway. The gateway still accepts one request at a time.
+
+Voice interruption is opt-in and needs a physical test. Begin at low speaker volume. Play a reply without talking, including one that says the wake phrase, and verify it does not interrupt itself. Then repeat the phrase while a longer reply is playing. Check that playback stops, the tone sounds, and the new request is captured. Test at your normal distance and volume. If echo triggers false wakes, adjust microphone placement, volume, or the [wake threshold](wake-word.md). The button remains available.
 
 This interaction was inspired by the [Xiaozhi ESP32 button and conversation states](https://github.com/78/xiaozhi-esp32/blob/main/main/application.cc).
