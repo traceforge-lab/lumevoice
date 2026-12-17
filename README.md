@@ -11,6 +11,7 @@ LumeVoice is a self-hosted voice assistant for your computer and ESP32 projects.
 | Speech input | Push-to-talk with a local Whisper server |
 | Playback | Piper or an installed browser system voice |
 | Connected devices | TLS gateway, progressive replies, and optional voice interruption on ESP32-S3 |
+| Pisco intent mode | Speech to one of 46 structured commands for the Pisco desk robot, no speech synthesis |
 
 ```mermaid
 flowchart LR
@@ -40,6 +41,7 @@ Open [127.0.0.1:8787](http://127.0.0.1:8787) and try **Set a timer for 30 second
 - [Set up the local voice stack](docs/local-voice.md) for Whisper, Ollama, Piper, and browser playback.
 - [Build the ESP32-S3 reference device](docs/esp32-s3.md) for push-to-talk recording and spoken replies over a trusted local network.
 - [Enroll a local wake phrase](docs/wake-word.md), such as “Pisco”, using your own voice.
+- [Run the Pisco intent mode](docs/pisco.md), where LumeVoice is the ears of a robot that answers with beeps.
 - [Integrate a client](docs/protocol.md) using the browser or device API.
 - [Measure turn latency](docs/benchmark.md) in your own setup.
 

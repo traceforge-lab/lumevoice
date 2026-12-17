@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Add a Pisco intent mode: the gateway understands speech and returns one structured command from `intents/pisco_voice.json` instead of speaking. Pisco answers with beeps and expressions.
+- Add a deterministic Portuguese (pt-PT and pt-BR) and English grammar with number words, durations, and clock times.
+- Add an optional Ollama fallback that can only pick an intent from the closed list, with strict argument validation.
+- Add device protocol 3 (`/v3/intent`, `/v3/intent-text`, `/v3/status`) and the loopback `/api/intent` endpoint.
+- Allow the device gateway to run with Whisper only. Without Piper, `/v1` and `/v2` turns return 503. Set `LUME_DEVICE_MODE=intent` for the launcher to skip Piper.
+
 ## 0.5.0
 
 - Add optional full-duplex audio on the ESP32-S3 during replies, using the ESP-SR echo canceller and a digital reference of the speaker signal.

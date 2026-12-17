@@ -42,6 +42,7 @@ Set these environment variables before starting LumeVoice:
 | `LUME_DEVICE_CERT` | Path to `lume-cert.pem` |
 | `LUME_DEVICE_KEY` | Path to `lume-key.pem` |
 | `LUME_DEVICE_TOKEN` | The generated 64-character hex token |
+| `LUME_DEVICE_MODE` | Optional. `intent` serves only the Pisco intent API (protocol 3) and needs no Piper. See [Pisco](pisco.md). |
 
 Keep the gateway on a trusted LAN and allow inbound access from the board. Model services and the browser console stay on loopback. Use one token for one trusted device.
 
