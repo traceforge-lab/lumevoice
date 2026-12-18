@@ -6,6 +6,9 @@
 - Add a deterministic Portuguese (pt-PT and pt-BR) and English grammar with number words, durations, and clock times.
 - Add an optional Ollama fallback that can only pick an intent from the closed list, with strict argument validation.
 - Add device protocol 3 (`/v3/intent`, `/v3/intent-text`, `/v3/status`) and the loopback `/api/intent` endpoint.
+- Extend the contract to 59 intents: rock, paper, scissors, night light, hourly chime, daily briefing, number guessing (`arg` is the guess), help, repeat, goodbye, sneeze, burp, and wink.
+- Make the grammar robust to Whisper output: wake name variants at the start (Pisca, Disco, Fisco, Pesco), fillers, repeated words, a hallucinated trailing “Obrigado.”, “às 7.30”, pt-BR “pra”, and one-letter mistakes in longer command words. Negative sentences such as “não ponhas música” are `unknown`.
+- Bias Whisper toward Pisco's vocabulary on `/v3/intent` with a short prompt and greedy decoding, drop known hallucinations (“Legendas pela comunidade Amara.org”, “♪”) as silence, and return an optional `confidence`. Clips that Whisper marks as non-speech return `unknown`. Chat endpoints are unchanged.
 - Allow the device gateway to run with Whisper only. Without Piper, `/v1` and `/v2` turns return 503. Set `LUME_DEVICE_MODE=intent` for the launcher to skip Piper.
 
 ## 0.5.0

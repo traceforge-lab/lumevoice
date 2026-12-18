@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createDeviceServer } from './device.mjs';
-import { intentLanguages, resolveIntent } from './intents.mjs';
+import { intentLanguages, resolveIntent, speechConfidence } from './intents.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
@@ -129,16 +129,31 @@ function toWav(bytes, ffmpeg, seconds = 20, signal) {
   });
 }
 
+/**
+ * whisper.cpp server client. Chat callers get the transcript string. With { prompt } (Pisco intent
+ * mode) the request is biased toward command words, decoded greedily, and the result is
+ * { text, confidence?, noSpeech? } read from verbose_json segments when Whisper provides them.
+ */
 export function whisper(port, ffmpeg = 'ffmpeg') {
   const endpoint = localURL(port, '/inference');
-  return async (bytes, language, signal) => {
+  return async (bytes, language, signal, options = {}) => {
     const wave = await toWav(bytes, ffmpeg, 20, signal);
     const form = new FormData();
     form.set('file', new Blob([wave], { type: 'audio/wav' }), 'speech.wav');
-    form.set('response_format', 'json');
     form.set('language', language);
+    const detailed = typeof options.prompt === 'string';
+    if (detailed) {
+      form.set('response_format', 'verbose_json');
+      form.set('prompt', options.prompt.slice(0, 500));
+      form.set('temperature', '0');
+      form.set('no_speech_thold', String(options.noSpeechThreshold ?? 0.6));
+    } else {
+      form.set('response_format', 'json');
+    }
     const result = await localRequest(endpoint, form, signal);
-    return typeof result.text === 'string' ? result.text.trim().slice(0, 2000) : '';
+    const text = typeof result?.text === 'string' ? result.text.trim().slice(0, 2000) : '';
+    if (!detailed) return text;
+    return { text, ...speechConfidence(result?.segments) };
   };
 }
 

@@ -1,7 +1,12 @@
 import { createServer } from 'node:https';
 import { timingSafeEqual } from 'node:crypto';
 import { answer, body, intentInput, localCommand, RequestError } from './server.mjs';
-import { intentLanguages, intentsVersion, resolveIntent } from './intents.mjs';
+import {
+  intentLanguages, intentPrompt, intentsVersion, parseIntent, resolveIntent, stripHallucinations,
+} from './intents.mjs';
+
+// Mean Whisper no_speech_prob at or above this means the clip was not speech: answer unknown.
+const NO_SPEECH = 0.6;
 import { Frame, speechPhrases, streamPcm, writeFrame } from './device-stream.mjs';
 
 const languages = new Set(['en', 'pt', 'es', 'fr', 'de', 'it']);
@@ -54,18 +59,26 @@ export function createDeviceServer({ cert, key, token, ask, transcribe, speak, c
         if (busy) throw new RequestError(429, 'The device is processing another turn.');
         busy = true;
         try {
+          let heard = {};
           if (spoken) {
             const recording = await body(req, 640_044);
             signal.throwIfAborted();
-            text = await transcribe(recording, language, signal);
+            const transcript = await transcribe(recording, language, signal, { prompt: intentPrompt(language) });
             signal.throwIfAborted();
+            heard = typeof transcript === 'string' ? { text: transcript } : (transcript ?? {});
+            text = stripHallucinations(heard.text);
             if (!text) throw new RequestError(422, 'No speech was detected.');
           } else {
             ({ text, language } = intentInput(await body(req, 4 * 1024)));
           }
+          const confidence = Number.isFinite(heard.confidence) ? { confidence: heard.confidence } : {};
+          if (Number.isFinite(heard.noSpeech) && heard.noSpeech >= NO_SPEECH) {
+            const unknown = { ...parseIntent('', language), text, source: 'whisper' };
+            return send(200, JSON.stringify({ protocol: 3, ...unknown, ...confidence }), 'application/json');
+          }
           const intent = await resolveIntent({ text, language, classify, signal });
           signal.throwIfAborted();
-          return send(200, JSON.stringify({ protocol: 3, ...intent }), 'application/json');
+          return send(200, JSON.stringify({ protocol: 3, ...intent, ...confidence }), 'application/json');
         } finally { busy = false; }
       }
       const streaming = url.pathname === '/v2/turn';

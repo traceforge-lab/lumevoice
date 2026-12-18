@@ -31,13 +31,18 @@ export function normalize(text) {
     .replace(/[’'`´ʼ]/g, '')
     .replace(/(\d)\s*:\s*(\d{2})\b/g, '$1h$2')
     .replace(/(\d)\s*h\s*(\d{2})\b/g, '$1h$2')
+    .replace(/\b((?:as|a|pelas|para as|pras|at|for) \d{1,2})\.(\d{2})\b/g, '$1h$2')
     .replace(/(\d)\s*(am|pm)\b/g, '$1 $2')
     .replace(/(\d)\s*%/g, '$1 por cento ')
     .replace(/(\d),(\d)/g, '$1.$2')
     .replace(/(?<!\d)[.,]|[.,](?!\d)/g, ' ')
     .replace(/[^a-z0-9.,\s]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    // pt-BR contractions: "pra", "pras", "pro".
+    .replace(/\bpras\b/g, 'para as').replace(/\bpra\b/g, 'para').replace(/\bpro\b/g, 'para o')
+    // Whisper sometimes repeats a word ("põe põe música").
+    .replace(/\b(\w+)(?: \1\b)+/g, '$1');
 }
 
 const UNITS = {
@@ -166,13 +171,16 @@ export function timeOfDay(text) {
 
 // ---------------------------------------------------------------- grammar
 
-const WAKE = /^(?:(ola|oi|hey|hei|ei|ok|okay|hi|hello|ai|o)\s+)?(?:pisco|pisko|pishco)\b\s*/;
+// Whisper often hears "Pisco" as Pisca, Disco, Fisco or Pesco; those count only at the start.
+// "pisca o olho" is the wink command, not the wake name.
+const WAKE = /^(?:(ola|oi|hey|hei|ei|ok|okay|hi|hello|ai|o)\s+)?(?:pisco|pisko|pishco|pisca(?! (?:me )?(?:o|um|os) olhos?\b)|disco|fisco|pesco)\b\s*/;
+const FILLER = /\b(?:hum+|hm+|humm+|ahn+|ah+|eh+|uh+|uhm+|um+m|erm+|er|ne)\b/g;
 const POLITE = /\b(?:por favor|se faz favor|faz favor|se fazes favor|porfavor|please|pls|plz)\b/g;
 const LEADING = /^(?:podes|podias|poderias|pode(?! ser\b)|consegues|conseguias|voce pode|voce podia|sera que podes|tu podes|can you|could you|would you|will you|can u|quero que|queria que|quero|queria|gostava que|gostava de|gostaria que|gostaria de|i want you to|i want to|i would like to|id like to|i wanna|i need you to|entao|olha|ouve|ora|hum+|hmm+|uh+|uhm+|eh|so|ok|okay|hey|ei|now|agora)\s+(?=\S)/;
 const TRAILING = /\s+(?:agora|ja|now|right now|then|pisco|pisko)$/;
 
 function clean(segment) {
-  let s = segment.replace(POLITE, ' ').replace(/\s+/g, ' ').trim();
+  let s = segment.replace(POLITE, ' ').replace(FILLER, ' ').replace(/(?<=\S)(?<!\be) ai\b/g, ' ').replace(/\s+/g, ' ').trim();
   const wake = WAKE.exec(s);
   if (wake) s = s.slice(wake[0].length) || wake[1] || 'pisco';
   for (let i = 0; i < 4; i++) {
@@ -188,12 +196,21 @@ const TIMER = '(?:temporizador(?:es)?|timers?|contagem(?: decrescente)?|countdow
 const ALARM = '(?:alarmes?|alarms?|despertador(?:es)?)';
 const STOPWATCH = '(?:cronometro|stopwatch|chronometer)';
 const DND = '(?:nao incomodar|do not disturb|dont disturb|modo nao incomodar|dnd)';
+const CHIME = '(?:avisos? (?:de|da|das|a cada) horas?|avisos? horarios?|toques? (?:de|das|a cada) horas?|bips? (?:de|das|a cada) horas?|hourly (?:chimes?|beeps?|alerts?)|chimes?)';
+const LIGHT = '(?:luz|luzes|luzinha|light|lights|candeeiro|lamp)';
+const NIGHT_LIGHT = '(?:luz de presenca|luz (?:de|da) noite|luz noturna|luz nocturna|luz de vigia|night ?light|nightlight)';
 const re = (source) => new RegExp(source);
 
 const RULES = [
   // Exact controls that would otherwise collide with general verbs.
   ['dnd_off', re(`(?:^${CANCEL}\\b.*\\b${DND}\\b|\\b(?:sai|sair) do (?:modo )?nao incomodar\\b|\\b${DND} (?:off|desligado)\\b|\\bpodes incomodar\\b|\\bturn ${DND} off\\b)`)],
   ['dnd_on', re(`(?:\\b${DND}\\b|^nao me incomodes\\b|^dont disturb me\\b)`)],
+  ['guess_number', /\b(?:adivinha (?:um|o|que) numero|adivinhar (?:um|o) numero|jogo (?:de|do) adivinhar|adivinha o numero|guess (?:a|the|my) number|number guessing)\b|^(?:e|sera|sera que e|sera o|talvez|talvez seja|e o numero|o numero e|numero|is it|its|it is|maybe|is the number|the number is|number)(?: (?:o|a|the|number))? (\d{1,3})$/],
+  ['rps', /\b(?:pedra papel (?:e )?tesoura|papel pedra (?:e )?tesoura|jokenpo|jo ken po|rock paper (?:and )?scissors)\b/],
+  ['hourly_chime_off', re(`^${CANCEL}\\b.*(?:\\b${CHIME}\\b|\\b(?:a cada hora|de hora em hora|every hour)\\b)|\\b${CHIME} (?:off|desligados?)\\b`)],
+  ['hourly_chime_on', re(`\\b(?:a cada hora|de hora em hora|todas as horas|every hour|on the hour)\\b|\\b${CHIME}\\b`)],
+  ['night_light_off', re(`^(?:apaga|apagar|apague|desliga|desligar|desligue|tira|turn off|switch off|kill)\\b.*\\b(?:${LIGHT}|${NIGHT_LIGHT})\\b|\\b${NIGHT_LIGHT} (?:off|desligada|apagada)\\b|^lights? off$|^lights out$`)],
+  ['night_light_on', re(`\\b${NIGHT_LIGHT}\\b|^(?:acende|acender|acenda|liga|ligar|ligue|turn on|switch on)\\b(?: (?:a|as|o|the|uma|um))? ${LIGHT}\\b|^lights? on$`)],
   ['stopwatch_stop', re(`^${CANCEL}\\b.*\\b${STOPWATCH}\\b|\\b${STOPWATCH} (?:off|stop)\\b`)],
   ['stopwatch_start', re(`\\b${STOPWATCH}\\b`)],
   ['timer_query', re(`\\bquanto (?:tempo )?(?:falta|faltam|resta|restam)\\b|\\bhow (?:much|long) (?:time )?(?:is )?(?:left|remaining)\\b|\\btime (?:left|remaining)\\b|\\bhow long until\\b|\\bquanto (?:tempo )?(?:ainda )?(?:falta|resta)\\b|\\b${TIMER} (?:vai|esta) (?:em|a)\\b`)],
@@ -223,22 +240,29 @@ const RULES = [
   ['breath_start', /\b(?:respira|respirar|respiracao|respiramos|acalmar|acalma me|acalmame|calma|relaxar|relaxa|meditar|meditacao|ansios[oa]|nervos[oa]|stressad[oa]|breathe|breathing|breath|calm down|calm me|relax|meditate|meditation|anxious|stressed)\b/],
   ['music_play', /\b(?:tira (?:a |da )?pausa|despausa|unpause|resume)\b|^(?:musica|music|play|continua|continuar|continue|retoma|toca)$|\b(?:poe|por|mete|meter|toca|tocar|liga|ligar|coloca|colocar|bota|da|dar|play|put on|start|turn on|continua|continuar|retoma|retomar|resume|continue|quero)\b.*\b(?:musica|musicas|cancao|cancoes|music|song|songs|radio|playlist|tunes)\b/],
   ['music_pause', /^(?:pausa|pause|pausar)$|\bpause\b|\bmusica (?:em )?pausa\b/],
+  ['goodbye', /\b(?:adeus|ate logo|ate ja|ate amanha|ate (?:a )?proxima|ate mais|ate breve|ate depois|xau+|tchau+|chau+|ciao|bye|goodbye|see you|see ya|farewell|so long)\b/],
   ['music_next', /\b(?:proxima|proximo|seguinte|next|skip)\b|\bpassa (?:a|para a) (?:frente|proxima)\b|\bsalta (?:a |esta )?(?:musica)?|\bmuda de musica\b|\boutra (?:musica|cancao)\b|\banother song\b|\bavanca\b/],
   ['music_previous', /\b(?:anterior|go back|back a song|musica de antes|(?:previous|last) (?:song|track|music))\b|^(?:previous|play the previous)(?: one)?$|\bvolta (?:atras|para tras)\b|^(?:back|volta|voltar)$/],
+  ['sneeze', /\b(?:espirra|espirrar|espirro|espirre|espirras|atchim|atchu+m?|achoo+|atishoo|sneeze|sneezing)\b/],
+  ['burp', /\b(?:arrota|arrotar|arroto|arrote|arrotas|burp|burping|belch)\b/],
+  ['wink', /\b(?:pisca (?:me |la )?(?:o|um) olho|piscar (?:o|um) olho|pisca os olhos|pisque (?:o |um )?olho|piscadela|piscadinha|wink|winking)\b/],
   ['dice', /\b(?:dados?|die|dice)\b/],
   ['coin', /\b(?:moeda|cara ou coroa|coin|heads or tails|coin toss)\b/],
   ['play', /\b(?:brincar|brinca|brincamos|joga comigo|jogar|vamos jogar|lets play|play with me|play a game|game|jogo)\b/],
   ['find_phone', /\b(?:telemovel|telefone|celular|telemoveis|phone|mobile|cellphone)\b/],
+  ['briefing', /\b(?:resumo (?:do|de) (?:dia|hoje)|resumo diario|o que (?:e que )?tenho (?:hoje|para hoje|agendado)|que tenho (?:hoje|para hoje)|(?:a )?minha agenda|agenda (?:de|para) hoje|plano (?:do|para o) dia|como (?:e|vai ser) o (?:meu )?dia|briefing|whats on (?:today|my agenda|my schedule)|what is on (?:today|my agenda)|what do i have (?:today|on)|my schedule|my agenda|plan for today)\b/],
   ['date', /\b(?:que dia (?:e|e hoje|sao|estamos)|em que dia|qual (?:e )?a data|que data|data de hoje|dia do mes|dia da semana|what(?:s| is) the date|what day|todays date|which day|what date)\b/],
   ['weather', /\b(?:como (?:esta|vai estar|estara) o tempo|o tempo (?:esta|vai|la fora|hoje|amanha)|que tempo|tempo (?:faz|esta|vai fazer|amanha|hoje)|chover|chove|chuva|chuvoso|previsao|meteorologia|temperatura|graus|nublado|neve|weather|forecast|rain|raining|temperature|snow|umbrella|guarda chuva|(?:esta|faz|vai estar|vai fazer|is it) (?:frio|calor|sol|cold|hot|sunny))\b/],
   ['time', /\b(?:que horas|quais as horas|que hora e|diz me as horas|dizes me as horas|diz me a hora|sabes as horas|as horas|hora certa|what time|whats the time|what is the time|tell me the time|the time|current time)\b|^(?:horas|hora|time|hours)$/],
   ['battery', /\b(?:bateria|baterias|carga|carregar|carregado|battery|charge|charging|power level)\b/],
-  ['sleep', /\b(?:boa noite|vai dormir|vai te deitar|dorme|dormir|a dormir|hora de dormir|descansa|vai descansar|good night|goodnight|night night|nighty night|go to sleep|sleep|go to bed|bedtime|nap)\b/],
+  ['sleep', /^night$|\b(?:boa noite|vai dormir|vai te deitar|dorme|dormir|a dormir|hora de dormir|descansa|vai descansar|good night|goodnight|night night|nighty night|go to sleep|sleep|go to bed|bedtime|nap)\b/],
   ['good_morning', /\b(?:bom dia|bons dias|acorda|acordar|acordaste|desperta|good morning|morning|wake up|rise and shine)\b/],
   ['hello', /^(?:pisco|ola|oi|ole|hello|hi|hey|hei|ei|eai|e ai|boa tarde|boas|alo|yo|howdy|hiya|good afternoon|good evening|greetings|ola ola)(?: (?:amigo|amiguinho|passarinho|buddy|friend|there|pisco))?$/],
   ['how_are_you', /\b(?:como estas|como esta|como vais|como vai|como te sentes|como andas|estas bem|tudo bem|tudo bom|tudo fixe|how are you|how are you doing|how do you feel|how is it going|hows it going|how you doing|are you ok|are you okay|you ok|you okay|whats up)\b/],
   ['love', /\b(?:gosto (?:muito |tanto )?de ti|adoro te|adorote|amo te|amote|te amo|te adoro|es o maior|es o melhor|es (?:tao )?fofo|es (?:tao )?lindo|es (?:tao )?querido|love you|love ya|i like you|you are the best|youre the best|you are (?:so )?cute|youre (?:so )?cute|you are adorable|youre adorable)\b/],
   ['praise', /\b(?:muito bem|bom passaro|bom menino|lindo menino|bom rapaz|bravo|parabens|excelente|bem feito|fantastico|espetacular|good bird|good boy|well done|good job|great job|nice job|nice work|great work|awesome|amazing|clever (?:bird|boy)|smart (?:bird|boy))\b|^boa$/],
+  ['help', /\b(?:o que (?:e que )?(?:tu )?(?:sabes|podes|consegues) fazer|que (?:sabes|podes|consegues) fazer|o que (?:e que )?(?:voce )?(?:sabe|pode|consegue) fazer|que comandos|quais (?:sao )?os comandos|ajuda|ajudar|ajuda me|me ajuda|ajudame|socorro|como funcionas|como funciona|como te uso|what can you do|what do you do|what commands|how do i use you|help|help me)\b/],
+  ['repeat', /^(?:repete|repetir|repita|repetes|repete isso|repete outra vez|outra vez|de novo|denovo|mais uma vez|again|repeat|repeat that|repeat it|say (?:that|it) again|once more|one more time|do it again|faz outra vez|faz de novo|bis)$|\b(?:repete|repita|repeat)\b/],
   ['thanks', /\b(?:obrigad[oa]|obrigadinh[oa]|brigad[oa]|valeu|agradecid[oa]|thank you|thanks|thx|cheers)\b/],
   ['stop', /^(?:para|pare|paras|parar|chega|basta|cancela|cancelar|cancele|esquece|esquecer|deixa|deixa estar|deixa la|nada|nao interessa|ja chega|acabou|termina|stop|cancel|never mind|nevermind|forget it|forget about it|enough|thats enough|halt|quit|abort|end|nothing)\b/],
   ['yes', /^(?:sim|claro|pode ser|ok|okay|okey|esta bem|ta bem|ta|certo|exato|exatamente|afirmativo|isso|isso mesmo|com certeza|bora|vamos la|confirmo|confirma|yes|yeah|yep|yup|ya|sure|of course|alright|all right|correct|right|absolutely|definitely|do it|go ahead|confirm|affirmative)(?: (?:sim|claro|please|quero|obrigad[oa]|thanks|pisco))?$|^sim\b/],
@@ -259,9 +283,18 @@ function argFor(name, digits) {
       const value = /\b(\d{1,3})\b/.exec(digits);
       return value ? Number(value[1]) : null;
     }
+    case 'guess_number': {
+      const guess = /(?:^|\s)(\d{1,3})$/.exec(digits);
+      if (!guess) return 0; // "adivinha um número" starts the game.
+      return Number(guess[1]) <= 100 ? Number(guess[1]) : null;
+    }
     default: return 0;
   }
 }
+
+// Intents whose own phrasing may contain a negation ("não incomodar", "não me acordes").
+const NEGATION_OK = new Set(['no', 'unknown', 'mute', 'alarm_cancel', 'dnd_on', 'dnd_off', 'scold', 'stop', 'timer_query']);
+const NEGATION = /\b(?:nao|nunca|jamais|nem|dont|do not|does not|doesnt|never|not)\b/;
 
 function grammar(sentence) {
   if (!sentence) return null;
@@ -269,6 +302,8 @@ function grammar(sentence) {
   for (const [name, pattern] of RULES) {
     if (!pattern.test(sentence) && !pattern.test(digits)) continue;
     if (name === 'unknown') return { name };
+    // "não ponhas música", "eu não quero o temporizador": a negation never triggers an action.
+    if (!NEGATION_OK.has(name) && NEGATION.test(sentence)) return { name: 'unknown' };
     const arg = argFor(name, digits);
     // A timer cue without a duration is not a timer; keep looking (e.g. "em que dia estamos").
     if (arg === null) {
@@ -287,11 +322,37 @@ function grammar(sentence) {
 export function parseIntent(text, language = 'pt') {
   void language; // The grammar accepts both languages; the code is kept for future disambiguation.
   const original = String(text ?? '').trim().slice(0, 2000);
-  const segments = original
-    .split(/(?:[;!?…]|[.:,](?!\d)|(?<!\d)[.:,])+/)
-    .map(part => clean(normalize(part)))
-    .filter(Boolean);
-  const whole = clean(normalize(original));
+  const heard = stripHallucinations(original);
+  let found = understand(heard);
+  // Whisper often adds a hallucinated "Obrigado." to the end of short clips.
+  const trimmed = heard.replace(TRAILING_THANKS, '');
+  if (trimmed && trimmed !== original) {
+    const alternative = understand(trimmed);
+    if (alternative && !['unknown', 'hello', 'thanks'].includes(alternative.name)) found = alternative;
+  }
+  // Last resort for misheard words: correct near misses (one edit) of known command words.
+  // Generic answers (stop, yes, hello) may hide a misheard specific command ("pára o cronómetru").
+  if (!found || ['unknown', 'stop', 'yes', 'hello'].includes(found.name)) {
+    const base = normalize(trimmed || heard);
+    const corrected = correctWords(base);
+    if (corrected !== base) {
+      const fuzzy = understand(corrected);
+      if (fuzzy && fuzzy.name !== 'unknown' && fuzzy.name !== found?.name) found = fuzzy;
+    }
+  }
+  if (!found) return result('unknown', 0, original);
+  return result(found.name, found.arg, original);
+}
+
+const TRAILING_THANKS = /[\s,.!…]*\b(?:muito )?(?:obrigad[oa]|thank you|thanks)[\s.!…]*$/i;
+const wakeOnly = part => { const n = normalize(part); const wake = WAKE.exec(n); return !!wake && wake[0].trim() === n; };
+
+function understand(original) {
+  let parts = original.split(/(?:[;!?…]|[.:,](?!\d)|(?<!\d)[.:,])+/).filter(part => part.trim());
+  // "Pisco, não ponhas música": a segment that is only the wake name is not a greeting.
+  if (parts.length > 1) parts = parts.filter((part, index) => index > 0 || !wakeOnly(part));
+  const segments = parts.map(part => clean(normalize(part))).filter(Boolean);
+  const whole = clean(normalize(parts.join(', ')));
   let found = grammar(whole);
   if ((!found || found.name === 'unknown') && segments.length > 1) {
     const head = grammar(segments[0]);
@@ -300,8 +361,48 @@ export function parseIntent(text, language = 'pt') {
       found = rest && rest.name !== 'unknown' ? rest : head;
     }
   }
-  if (!found) return result('unknown', 0, original);
-  return result(found.name, found.arg, original);
+  return found;
+}
+
+// ---------------------------------------------------------------- fuzzy words
+
+const EXTRA_WORDS = `temporizador temporizadores cronometro despertador alarme alarmes minutos segundos horas
+  musica musicas cancao volume brilho bateria telemovel telefone celular silencio calado dorme dormir
+  danca dancar canta cantar assobia piada respira respirar acalmar concentrar obrigado obrigada
+  pausa proxima anterior moeda dados lanca atira brincar brinca cancela desliga apaga acende
+  aumenta diminui baixa sobe incomodar lembra lembrete lembrar acorda tempo chover chuva previsao
+  temperatura adivinha numero pedra papel tesoura presenca noturna avisos resumo agenda ajuda repete
+  adeus tchau espirra arrota piscadela timer timers alarm alarms stopwatch music volume louder quieter
+  brighter dimmer weather battery remind reminder dance sing laugh breathe pause next previous
+  cancel minutes seconds hours sneeze burp wink goodbye repeat again briefing scissors guess number
+  night light chime focus`.split(/\s+/);
+const VOCABULARY = [...new Set([
+  ...EXTRA_WORDS,
+  ...contract.intents.flatMap(item => [...item.pt, ...item.en]).flatMap(phrase => normalize(phrase).split(' ')),
+])].filter(word => word.length >= 5 && /^[a-z]+$/.test(word));
+const known = new Set(VOCABULARY);
+
+// Letters Whisper confuses in Portuguese; a substitution must stay within one group, so
+// "carta" is never read as "canta" while "dansa" becomes "danca".
+const SIMILAR = ['szcx', 'ou', 'ei', 'ae', 'mn', 'bv', 'gj', 'kcq'];
+const similar = (x, y) => SIMILAR.some(group => group.includes(x) && group.includes(y));
+
+/** True when a and b differ by exactly one insertion, deletion or similar-letter substitution. */
+function oneEdit(a, b) {
+  if (Math.abs(a.length - b.length) > 1 || a === b) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return similar(a[i], b[i]) && a.slice(i + 1) === b.slice(i + 1);
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+/** Replaces words of 5+ letters that are one edit away from exactly one command word. */
+export function correctWords(text) {
+  return text.split(' ').map((word) => {
+    if (word.length < 5 || known.has(word) || !/^[a-z]+$/.test(word)) return word;
+    const matches = VOCABULARY.filter(candidate => oneEdit(word, candidate));
+    return matches.length === 1 ? matches[0] : word;
+  }).join(' ');
 }
 
 // ---------------------------------------------------------------- model fallback
@@ -381,4 +482,64 @@ export async function resolveIntent({ text, language = 'pt', classify, signal })
     return { ...parsed, source: 'grammar' };
   }
   return { ...validateModelAnswer(answer, parsed.text), source: 'model' };
+}
+
+// ---------------------------------------------------------------- Whisper helpers
+
+const PROMPTS = {
+  pt: 'Pisco, temporizador, alarme, cronómetro, música, volume, brilho, silêncio, lembra-me, minutos, horas, pára, cancela.',
+  en: 'Pisco, timer, alarm, stopwatch, music, volume, brightness, mute, remind me, minutes, hours, stop, cancel.',
+};
+
+/** Short vocabulary prompt that biases Whisper toward Pisco's command words. */
+export function intentPrompt(language) {
+  return PROMPTS[language] ?? PROMPTS.en;
+}
+
+// Phrases Whisper invents on silence or noise (subtitle credits from its training data).
+const HALLUCINATIONS = [
+  /legendas? (?:pela|por|da|de)\s+(?:comunidade\s+)?amara\.?\s*org/giu,
+  /(?:legendas?|legendado|legenda[çc][ãa]o|tradu[çc][ãa]o|transcri[çc][ãa]o)\s*(?:por|pela|:)\s*[^.!?\n]*/giu,
+  /subt[ií]tulos?\s+(?:realizados\s+)?(?:por|by)\s+[^.!?\n]*/giu,
+  /subtitles?\s+by\s+(?:the\s+)?amara\.?\s*org(?:\s+community)?/giu,
+  /subtitles?\s+by\s+[^.!?\n]*/giu,
+  /(?:by |pela |da )?(?:the )?(?:comunidade )?amara\.?\s*org(?: community)?/giu,
+  /obrigad[oa] por (?:assistir|ver|terem? assistido)(?: (?:ao|o) v[ií]deo)?/giu,
+  /(?:thanks|thank you) (?:so much )?for watching/giu,
+  /(?:inscreva-se|subscreve|subscribe)[^.!?\n]*(?:canal|channel)[^.!?\n]*/giu,
+  /please subscribe[^.!?\n]*/giu,
+  /\[[^\]]*\]|\([^)]*(?:m[úu]sica|music|sil[êe]ncio|silence|risos|laughter|aplausos|applause|blank_audio|inaud[íi]vel)[^)]*\)/giu,
+  /\*[^*]*\*/gu,
+  /[♪♫♬🎵🎶]+/gu,
+];
+
+/** Removes known Whisper hallucinations. An empty result means the clip had no speech. */
+export function stripHallucinations(text) {
+  let out = String(text ?? '');
+  for (const pattern of HALLUCINATIONS) out = out.replace(pattern, ' ');
+  out = out.replace(/\s+/g, ' ').trim();
+  return /[\p{L}\p{N}]/u.test(out) ? out : '';
+}
+
+/**
+ * Reads Whisper verbose_json segments. Returns { confidence, noSpeech } with values in 0..1, or
+ * undefined when the segments carry neither avg_logprob nor no_speech_prob.
+ */
+export function speechConfidence(segments) {
+  if (!Array.isArray(segments) || !segments.length) return undefined;
+  let weight = 0;
+  let logprob = 0;
+  const silence = [];
+  for (const segment of segments) {
+    if (!segment || typeof segment !== 'object') continue;
+    const size = Math.max(1, String(segment.text ?? '').trim().length);
+    if (Number.isFinite(segment.avg_logprob)) { logprob += segment.avg_logprob * size; weight += size; }
+    if (Number.isFinite(segment.no_speech_prob)) silence.push(Math.min(1, Math.max(0, segment.no_speech_prob)));
+  }
+  if (!weight && !silence.length) return undefined;
+  const round = value => Math.round(value * 100) / 100;
+  const out = {};
+  if (weight) out.confidence = round(Math.min(1, Math.max(0, Math.exp(logprob / weight))));
+  if (silence.length) out.noSpeech = round(silence.reduce((sum, value) => sum + value, 0) / silence.length);
+  return out;
 }

@@ -48,6 +48,19 @@
     { "id": "timer_query",    "arg": "none",          "sound": "curious",   "expr": "attentive",  "pt": ["quanto falta", "quanto tempo falta no temporizador"], "en": ["how much time is left"] },
     { "id": "dnd_on",         "arg": "none",          "sound": "cancel",    "expr": "serene",     "pt": ["não incomodar", "liga o não incomodar"], "en": ["do not disturb"] },
     { "id": "dnd_off",        "arg": "none",          "sound": "confirm",   "expr": "happy",      "pt": ["desliga o não incomodar"], "en": ["turn off do not disturb"] },
-    { "id": "reminder_add",   "arg": "seconds",       "sound": "confirm",   "expr": "determined", "pt": ["lembra-me de beber água daqui a {n} minutos", "lembra-me daqui a {n} minutos"], "en": ["remind me in {n} minutes"] }
+    { "id": "reminder_add",   "arg": "seconds",       "sound": "confirm",   "expr": "determined", "pt": ["lembra-me de beber água daqui a {n} minutos", "lembra-me daqui a {n} minutos"], "en": ["remind me in {n} minutes"] },
+    { "id": "rps",              "arg": "none",    "sound": "playful",   "expr": "playful",    "pt": ["pedra papel tesoura", "jogamos pedra papel tesoura"], "en": ["rock paper scissors"] },
+    { "id": "night_light_on",   "arg": "none",    "sound": "confirm",   "expr": "serene",     "pt": ["luz de presença", "acende a luz de noite"], "en": ["night light on"] },
+    { "id": "night_light_off",  "arg": "none",    "sound": "cancel",    "expr": "serene",     "pt": ["apaga a luz", "desliga a luz de presença"], "en": ["night light off"] },
+    { "id": "hourly_chime_on",  "arg": "none",    "sound": "chime",     "expr": "attentive",  "pt": ["avisa-me a cada hora", "liga os avisos de hora"], "en": ["chime every hour"] },
+    { "id": "hourly_chime_off", "arg": "none",    "sound": "cancel",    "expr": "content",    "pt": ["pára os avisos de hora", "desliga os avisos de hora"], "en": ["stop the hourly chime"] },
+    { "id": "briefing",         "arg": "none",    "sound": "chime",     "expr": "attentive",  "pt": ["resumo do dia", "o que tenho hoje"], "en": ["daily briefing", "what's on today"] },
+    { "id": "guess_number",     "arg": "percent", "sound": "playful",   "expr": "thinking",   "pt": ["adivinha um número", "é o {n}"], "en": ["guess a number", "is it {n}"] },
+    { "id": "help",             "arg": "none",    "sound": "curious",   "expr": "attentive",  "pt": ["o que sabes fazer", "ajuda"], "en": ["what can you do", "help"] },
+    { "id": "repeat",           "arg": "none",    "sound": "nav",       "expr": "attentive",  "pt": ["repete", "outra vez"], "en": ["repeat", "again"] },
+    { "id": "goodbye",          "arg": "none",    "sound": "sad",       "expr": "wink",       "pt": ["adeus", "até logo", "xau"], "en": ["goodbye", "bye"] },
+    { "id": "sneeze",           "arg": "none",    "sound": "achoo",     "expr": "sneeze",     "pt": ["espirra", "faz atchim"], "en": ["sneeze"] },
+    { "id": "burp",             "arg": "none",    "sound": "burp",      "expr": "burp",       "pt": ["arrota", "dá um arroto"], "en": ["burp"] },
+    { "id": "wink",             "arg": "none",    "sound": "playful",   "expr": "wink",       "pt": ["pisca o olho", "faz uma piscadela"], "en": ["wink"] }
   ]
 }

@@ -6,7 +6,7 @@ Pisco is a desk robot bird built on an ESP32-S3. It understands spoken commands 
 
 1. Pisco hears its wake phrase on the device and plays a confirmation tone.
 2. Pisco records the request and sends it to `POST /v3/intent` over TLS.
-3. Whisper transcribes the clip. A deterministic grammar maps the text to one intent from `intents/pisco_voice.json`.
+3. Whisper transcribes the clip with a short vocabulary prompt. Known hallucinations are removed. A deterministic grammar maps the text to one intent from `intents/pisco_voice.json`.
 4. If the grammar does not understand the text and a local Ollama model is configured, the model picks one intent from the same closed list.
 5. The gateway returns JSON such as `{"intent":"timer_set","id":3,"arg":300}`. Pisco plays the intent's sound and expression and runs the action.
 
@@ -21,7 +21,9 @@ Each intent has an argument kind:
 | `none` | No argument, `arg` is 0 | 0 |
 | `seconds` | Timer, reminder, or focus length | 1 to 7200, clamped |
 | `minute_of_day` | Alarm time after midnight | 0 to 1439 |
-| `percent` | Volume | 0 to 100, clamped |
+| `percent` | Volume, or the guess in `guess_number` | 0 to 100, clamped |
+
+The contract has 59 intents. Besides timers, alarms, music, volume, and moods, it includes `rps` (rock, paper, scissors), `night_light_on` and `night_light_off`, `hourly_chime_on` and `hourly_chime_off`, `briefing`, `guess_number`, `help`, `repeat`, `goodbye`, `sneeze`, `burp`, and `wink`. For `guess_number`, “é o 7” or “is it 7” returns `arg` 7 and “adivinha um número” starts a game with `arg` 0. Guesses above 100 are `unknown`.
 
 ## The grammar
 
@@ -32,7 +34,18 @@ Each intent has an argument kind:
 - It reads clock times: “às sete e meia”, “às 7:30”, “7h30”, “meia-noite”, “meio-dia”, “oito menos um quarto”, “quarter to eight”, and periods such as “da tarde”, “da noite”, “am”, and “pm”.
 - `focus_start` defaults to 1500 seconds when no length is given. A timer number without a unit counts as minutes.
 - Specific commands win over general ones: “pára a música” is `music_pause`, “cancela o temporizador” is `timer_cancel`, “pára o cronómetro” is `stopwatch_stop`, and “desliga o não incomodar” is `dnd_off`. A bare “pára” or “cancela” is `stop`.
-- “Não” alone is `no`. Other negative sentences such as “não está a dar música” become `unknown` instead of triggering an action.
+- “Não” alone is `no`. Other negative sentences such as “não está a dar música”, “não ponhas música”, or “eu não quero música” become `unknown` instead of triggering an action. Only commands whose own wording is negative are exempt, such as “não incomodar”, “não me acordes”, and “não faças barulho”.
+
+## Robustness to Whisper
+
+Whisper output is messy, so the grammar also:
+
+- accepts the wake name as Whisper often writes it, “Pisco”, “Pisca”, “Disco”, “Fisco”, or “Pesco”, but only at the start. “Pisca o olho” stays the `wink` command, and “o disco está riscado” is `unknown`;
+- ignores fillers (“hum”, “eh”, “aí”, “né”), repeated words (“põe põe música”), trailing “...”, and a trailing “Obrigado.” that Whisper adds to short clips, so “Pára. Obrigado.” is `stop`. “Obrigado.” alone is still `thanks`;
+- reads pt-BR forms such as “pra”, “me acorda”, “cronômetro”, and “celular”, and clock times such as “7h30”, “7:30”, and “às 7.30”;
+- when nothing else matches, or only a generic intent such as `stop` matches, corrects words of five or more letters that are one edit away from exactly one command word (“temporisador”, “cronómetru”, “volumi”). A substitution must be between letters Whisper confuses (s/z/c, o/u, e/i, a/e, m/n, b/v), so “carta” never becomes “canta”.
+
+For `/v3/intent` the gateway asks whisper.cpp for `verbose_json` with `temperature` 0, `no_speech_thold` 0.6, and a short `prompt` in the request language that lists Pisco's command words (“Pisco, temporizador, alarme, cronómetro, música, volume, …”). The prompt is not sent for the browser and spoken chat endpoints. Transcripts that consist only of known hallucinations, such as “Legendas pela comunidade Amara.org”, “Obrigado por assistir”, “Subtitles by …”, “[Música]”, or “♪”, are treated as silence (422). When Whisper returns segments with `avg_logprob`, the response includes `confidence`, the exponential of the mean log probability. When the mean `no_speech_prob` is 0.6 or more, the gateway answers `unknown` with `source` `whisper` and does not ask the model. Older servers that return plain JSON still work; the response simply has no `confidence`.
 
 ## Optional model fallback
 
