@@ -1,14 +1,20 @@
 import { createServer } from 'node:https';
 import { timingSafeEqual } from 'node:crypto';
-import { answer, body, localCommand, RequestError } from './server.mjs';
+import { answer, body, intentInput, localCommand, RequestError } from './server.mjs';
+import {
+  intentLanguages, intentPrompt, intentsVersion, parseIntent, resolveIntent, stripHallucinations,
+} from './intents.mjs';
+
+// Mean Whisper no_speech_prob at or above this means the clip was not speech: answer unknown.
+const NO_SPEECH = 0.6;
 import { Frame, speechPhrases, streamPcm, writeFrame } from './device-stream.mjs';
 
 const languages = new Set(['en', 'pt', 'es', 'fr', 'de', 'it']);
 
-export function createDeviceServer({ cert, key, token, ask, transcribe, speak }) {
+export function createDeviceServer({ cert, key, token, ask, transcribe, speak, classify = ask?.json }) {
   if (!/^[a-fA-F0-9]{64}$/.test(token ?? '')) throw new Error('Device mode requires a 32-byte hex token.');
   const authorization = Buffer.from(`Bearer ${token}`);
-  if (!transcribe || !speak) throw new Error('Device mode requires transcription and speech synthesis.');
+  if (!transcribe) throw new Error('Device mode requires transcription.');
   let busy = false;
   let history = [];
   let lastTurn = 0;
@@ -35,10 +41,51 @@ export function createDeviceServer({ cert, key, token, ask, transcribe, speak })
       if (req.method === 'GET' && url.pathname === '/v2/status') {
         return send(200, JSON.stringify({ protocol: 2, conversation: !!ask, audio: 'pcm_s16le' }), 'application/json');
       }
+      if (req.method === 'GET' && url.pathname === '/v3/status') {
+        return send(200, JSON.stringify({ protocol: 3, intents: intentsVersion, model: !!classify }), 'application/json');
+      }
+      if (req.method === 'POST' && (url.pathname === '/v3/intent' || url.pathname === '/v3/intent-text')) {
+        const spoken = url.pathname === '/v3/intent';
+        let text;
+        let language;
+        if (spoken) {
+          language = url.searchParams.get('language') ?? 'pt';
+          if (req.headers['content-type'] !== 'audio/wav' || !intentLanguages.has(language)) {
+            throw new RequestError(415, 'Expected audio/wav and a supported intent language.');
+          }
+        } else if (req.headers['content-type'] !== 'application/json') {
+          throw new RequestError(415, 'Expected JSON.');
+        }
+        if (busy) throw new RequestError(429, 'The device is processing another turn.');
+        busy = true;
+        try {
+          let heard = {};
+          if (spoken) {
+            const recording = await body(req, 640_044);
+            signal.throwIfAborted();
+            const transcript = await transcribe(recording, language, signal, { prompt: intentPrompt(language) });
+            signal.throwIfAborted();
+            heard = typeof transcript === 'string' ? { text: transcript } : (transcript ?? {});
+            text = stripHallucinations(heard.text);
+            if (!text) throw new RequestError(422, 'No speech was detected.');
+          } else {
+            ({ text, language } = intentInput(await body(req, 4 * 1024)));
+          }
+          const confidence = Number.isFinite(heard.confidence) ? { confidence: heard.confidence } : {};
+          if (Number.isFinite(heard.noSpeech) && heard.noSpeech >= NO_SPEECH) {
+            const unknown = { ...parseIntent('', language), text, source: 'whisper' };
+            return send(200, JSON.stringify({ protocol: 3, ...unknown, ...confidence }), 'application/json');
+          }
+          const intent = await resolveIntent({ text, language, classify, signal });
+          signal.throwIfAborted();
+          return send(200, JSON.stringify({ protocol: 3, ...intent, ...confidence }), 'application/json');
+        } finally { busy = false; }
+      }
       const streaming = url.pathname === '/v2/turn';
       if (req.method !== 'POST' || (!streaming && url.pathname !== '/v1/turn')) {
         throw new RequestError(404, 'Not found.');
       }
+      if (!speak) throw new RequestError(503, 'Spoken replies are off on this gateway. Use /v3/intent.');
       const language = url.searchParams.get('language') ?? 'en';
       if (req.headers['content-type'] !== 'audio/wav' || !languages.has(language)) {
         throw new RequestError(415, 'Expected audio/wav and a supported language.');

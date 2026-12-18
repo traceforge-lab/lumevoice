@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createDeviceServer } from './device.mjs';
+import { intentLanguages, resolveIntent, speechConfidence } from './intents.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
@@ -68,6 +69,15 @@ export function ollama(model, port = 11434) {
     }
     return answer.trim().slice(0, 4000);
   };
+  // Constrained JSON answer for intent classification. It does not use the chat persona.
+  ask.json = async (messages, { format = 'json', signal } = {}) => {
+    const result = await localRequest(endpoint, {
+      model, stream: false, think: false, format, options: { temperature: 0, num_predict: 64 }, messages,
+    }, signal);
+    const content = result.message?.content;
+    if (typeof content !== 'string') throw new RequestError(502, 'The local model returned an empty answer.');
+    return content.slice(0, 2000);
+  };
   ask.stream = async function* (messages, signal) {
     const response = await localFetch(endpoint, payload(messages, true), signal);
     const decoder = new TextDecoder();
@@ -119,16 +129,31 @@ function toWav(bytes, ffmpeg, seconds = 20, signal) {
   });
 }
 
+/**
+ * whisper.cpp server client. Chat callers get the transcript string. With { prompt } (Pisco intent
+ * mode) the request is biased toward command words, decoded greedily, and the result is
+ * { text, confidence?, noSpeech? } read from verbose_json segments when Whisper provides them.
+ */
 export function whisper(port, ffmpeg = 'ffmpeg') {
   const endpoint = localURL(port, '/inference');
-  return async (bytes, language, signal) => {
+  return async (bytes, language, signal, options = {}) => {
     const wave = await toWav(bytes, ffmpeg, 20, signal);
     const form = new FormData();
     form.set('file', new Blob([wave], { type: 'audio/wav' }), 'speech.wav');
-    form.set('response_format', 'json');
     form.set('language', language);
+    const detailed = typeof options.prompt === 'string';
+    if (detailed) {
+      form.set('response_format', 'verbose_json');
+      form.set('prompt', options.prompt.slice(0, 500));
+      form.set('temperature', '0');
+      form.set('no_speech_thold', String(options.noSpeechThreshold ?? 0.6));
+    } else {
+      form.set('response_format', 'json');
+    }
     const result = await localRequest(endpoint, form, signal);
-    return typeof result.text === 'string' ? result.text.trim().slice(0, 2000) : '';
+    const text = typeof result?.text === 'string' ? result.text.trim().slice(0, 2000) : '';
+    if (!detailed) return text;
+    return { text, ...speechConfidence(result?.segments) };
   };
 }
 
@@ -205,6 +230,17 @@ export async function answer({ message, history = [], ask, signal }) {
   };
 }
 
+export function intentInput(bytes) {
+  let data;
+  try { data = JSON.parse(bytes.toString('utf8')); }
+  catch { throw new RequestError(400, 'Invalid JSON.'); }
+  const text = typeof data?.text === 'string' ? data.text.trim() : '';
+  const language = data?.language ?? 'pt';
+  if (!text || text.length > 2000) throw new RequestError(400, 'Expected text with up to 2000 characters.');
+  if (!intentLanguages.has(language)) throw new RequestError(415, 'Unsupported intent language.');
+  return { text, language };
+}
+
 function chatInput(bytes) {
   let data;
   try { data = JSON.parse(bytes.toString('utf8')); }
@@ -219,7 +255,7 @@ function chatInput(bytes) {
   return { message, history: history.map(({ role, content }) => ({ role, content })) };
 }
 
-export function createLume({ ask, transcribe, speak } = {}) {
+export function createLume({ ask, transcribe, speak, classify = ask?.json } = {}) {
   let audioBusy = false;
   let chatBusy = false;
   let speechBusy = false;
@@ -259,6 +295,11 @@ export function createLume({ ask, transcribe, speak } = {}) {
           return send(200, await answer({ message, history, ask }));
         } finally { chatBusy = false; }
       }
+      if (req.method === 'POST' && path === '/api/intent') {
+        if (req.headers['content-type'] !== 'application/json') throw new RequestError(415, 'Expected JSON.');
+        const { text, language } = intentInput(await body(req, 4 * 1024));
+        return send(200, { protocol: 3, ...await resolveIntent({ text, language, classify }) });
+      }
       if (req.method === 'POST' && path === '/api/speak') {
         if (!speak) throw new RequestError(503, 'Local Piper synthesis is off.');
         if (speechBusy) throw new RequestError(429, 'Speech synthesis is already running.');
@@ -296,20 +337,27 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const {
     LUME_PORT, LUME_MODEL, LUME_OLLAMA_PORT, LUME_WHISPER_PORT, LUME_PIPER_PORT,
     LUME_PIPER_VOICES, LUME_DEVICE_HOST, LUME_DEVICE_PORT, LUME_DEVICE_TOKEN,
-    LUME_DEVICE_CERT, LUME_DEVICE_KEY,
+    LUME_DEVICE_CERT, LUME_DEVICE_KEY, LUME_DEVICE_MODE,
   } = process.env;
+  const intentOnly = LUME_DEVICE_MODE === 'intent';
+  if (LUME_DEVICE_MODE && !['intent', 'full'].includes(LUME_DEVICE_MODE)) {
+    throw new Error('LUME_DEVICE_MODE must be "intent" or "full".');
+  }
   const ask = LUME_MODEL ? ollama(LUME_MODEL, Number(LUME_OLLAMA_PORT ?? 11434)) : undefined;
   const transcribe = LUME_WHISPER_PORT ? whisper(Number(LUME_WHISPER_PORT)) : undefined;
   const speak = LUME_PIPER_PORT ? piper(Number(LUME_PIPER_PORT), JSON.parse(LUME_PIPER_VOICES ?? '{}')) : undefined;
   const port = Number(LUME_PORT ?? 8787);
   let gateway;
   if (LUME_DEVICE_HOST) {
-    if (!LUME_DEVICE_CERT || !LUME_DEVICE_KEY || !transcribe || !speak) {
-      throw new Error('Device mode requires TLS certificate and key, Whisper, and Piper.');
+    if (!LUME_DEVICE_CERT || !LUME_DEVICE_KEY || !transcribe) {
+      throw new Error('Device mode requires a TLS certificate and key and Whisper.');
+    }
+    if (!intentOnly && !speak) {
+      console.warn('Piper is not configured: spoken device turns (v1, v2) are off; Pisco intents (v3) work.');
     }
     gateway = createDeviceServer({
       cert: await readFile(LUME_DEVICE_CERT), key: await readFile(LUME_DEVICE_KEY),
-      token: LUME_DEVICE_TOKEN, ask, transcribe, speak,
+      token: LUME_DEVICE_TOKEN, ask, transcribe, speak: intentOnly ? undefined : speak,
     });
   }
   createLume({ ask, transcribe, speak }).listen(port, '127.0.0.1', () => {
