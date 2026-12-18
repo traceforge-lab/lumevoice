@@ -82,7 +82,7 @@ const extra = [
   // Synonyms.
   ['mais claro', 'brightness_up'], ['dim the screen', 'brightness_down'], ['cala-te', 'mute'], ['shut up', 'mute'],
   ['liga o som', 'unmute'], ['sound on', 'unmute'], ['tudo bem?', 'how_are_you'], ['how are you doing', 'how_are_you'],
-  ['está a chover?', 'weather'], ['is it going to rain tomorrow', 'weather'], ['como está a bateria', 'battery'],
+  ['está a chover?', 'weather'], ['is it going to rain tomorrow', 'rain_query'], ['como está a bateria', 'battery'],
   ['qual é a bateria', 'battery'], ['boa noite pisco', 'sleep'], ['goodnight', 'sleep'], ['acorda', 'good_morning'],
   ['good morning pisco', 'good_morning'], ['és o melhor', 'love'], ['amo-te', 'love'], ['good job', 'praise'],
   ['que feio', 'scold'], ['conta-me uma piada', 'laugh'], ['canta-me uma canção', 'sing'], ['vamos dançar?', 'dance'],
