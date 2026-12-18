@@ -206,6 +206,7 @@ const RULES = [
   ['dnd_off', re(`(?:^${CANCEL}\\b.*\\b${DND}\\b|\\b(?:sai|sair) do (?:modo )?nao incomodar\\b|\\b${DND} (?:off|desligado)\\b|\\bpodes incomodar\\b|\\bturn ${DND} off\\b)`)],
   ['dnd_on', re(`(?:\\b${DND}\\b|^nao me incomodes\\b|^dont disturb me\\b)`)],
   ['guess_number', /\b(?:adivinha (?:um|o|que) numero|adivinhar (?:um|o) numero|jogo (?:de|do) adivinhar|adivinha o numero|guess (?:a|the|my) number|number guessing)\b|^(?:e|sera|sera que e|sera o|talvez|talvez seja|e o numero|o numero e|numero|is it|its|it is|maybe|is the number|the number is|number)(?: (?:o|a|the|number))? (\d{1,3})$/],
+  ['rps_pick', /^(?:(?:eu )?(?:escolho|jogo|vou de|sai|i (?:choose|pick)|i go with|choose|pick) )?(?:a |o |the )?(?:pedra|papel|tesoura|rock|paper|scissors)$/],
   ['rps', /\b(?:pedra papel (?:e )?tesoura|papel pedra (?:e )?tesoura|jokenpo|jo ken po|rock paper (?:and )?scissors)\b/],
   ['hourly_chime_off', re(`^${CANCEL}\\b.*(?:\\b${CHIME}\\b|\\b(?:a cada hora|de hora em hora|every hour)\\b)|\\b${CHIME} (?:off|desligados?)\\b`)],
   ['hourly_chime_on', re(`\\b(?:a cada hora|de hora em hora|todas as horas|every hour|on the hour)\\b|\\b${CHIME}\\b`)],
@@ -283,6 +284,7 @@ function argFor(name, digits) {
       const value = /\b(\d{1,3})\b/.exec(digits);
       return value ? Number(value[1]) : null;
     }
+    case 'rps_pick': return /\b(?:papel|paper)\b/.test(digits) ? 1 : /\b(?:tesoura|scissors)\b/.test(digits) ? 2 : 0;
     case 'guess_number': {
       const guess = /(?:^|\s)(\d{1,3})$/.exec(digits);
       if (!guess) return 0; // "adivinha um número" starts the game.

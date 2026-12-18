@@ -61,6 +61,7 @@
     { "id": "goodbye",          "arg": "none",    "sound": "sad",       "expr": "wink",       "pt": ["adeus", "até logo", "xau"], "en": ["goodbye", "bye"] },
     { "id": "sneeze",           "arg": "none",    "sound": "achoo",     "expr": "sneeze",     "pt": ["espirra", "faz atchim"], "en": ["sneeze"] },
     { "id": "burp",             "arg": "none",    "sound": "burp",      "expr": "burp",       "pt": ["arrota", "dá um arroto"], "en": ["burp"] },
-    { "id": "wink",             "arg": "none",    "sound": "playful",   "expr": "wink",       "pt": ["pisca o olho", "faz uma piscadela"], "en": ["wink"] }
+    { "id": "wink",             "arg": "none",    "sound": "playful",   "expr": "wink",       "pt": ["pisca o olho", "faz uma piscadela"], "en": ["wink"] },
+    { "id": "rps_pick",         "arg": "percent", "sound": "playful",   "expr": "determined", "pt": ["pedra", "papel", "tesoura", "escolho pedra"], "en": ["rock", "paper", "scissors"] }
   ]
 }
