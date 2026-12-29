@@ -393,12 +393,18 @@ test('intent gateway drops Whisper hallucinations and reports confidence', tls, 
   assert.deepEqual([bare.intent, 'confidence' in bare], ['volume_up', false]);
 });
 
-test('whisper client biases intent requests and keeps chat requests unchanged', { skip: process.platform === 'win32' && 'needs a POSIX shell' }, async (t) => {
+// Hands the recording through unchanged, so POSIX machines (CI) need no FFmpeg.
+async function passthroughFfmpeg(t) {
   const directory = await mkdtemp(join(tmpdir(), 'lumevoice-whisper-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const ffmpeg = join(directory, 'ffmpeg');
   await writeFile(ffmpeg, '#!/bin/sh\ncat\n');
   await chmod(ffmpeg, 0o755);
+  return ffmpeg;
+}
+
+test('whisper client biases intent requests and keeps chat requests unchanged', { skip: process.platform === 'win32' && 'needs a POSIX shell' }, async (t) => {
+  const ffmpeg = await passthroughFfmpeg(t);
   const forms = [];
   let reply = {};
   const server = createServer(async (req, res) => {
@@ -424,6 +430,7 @@ test('whisper client biases intent requests and keeps chat requests unchanged', 
     { text: 'Põe música.', confidence: 0.8, noSpeech: 0.01 });
   assert.deepEqual(forms.at(-1), {
     language: 'pt', response_format: 'verbose_json', prompt: intentPrompt('pt'), temperature: '0', no_speech_thold: '0.6',
+    audio_ctx: '384',
   });
   // Older servers answer plain JSON even when verbose_json is asked for.
   reply = { text: 'Volume up' };
@@ -502,13 +509,14 @@ test('indirect Portuguese requests keep their intent', () => {
   }
 });
 
-test('Parakeet answers understood commands and Whisper covers the rest', async () => {
+test('Parakeet answers understood commands and Whisper covers the rest', async (t) => {
+  const ffmpeg = process.platform === 'win32' ? 'ffmpeg' : await passthroughFfmpeg(t);
   const wav = Buffer.alloc(44 + 3200);
   Buffer.from('524946460000000057415645666d74201000000001000100803e0000007d0000020010006461746100000000', 'hex').copy(wav);
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.writeUInt32LE(3200, 40);
   const cli = (text, code = 0) => parakeet(process.execPath,
-    ['-e', `process.stdin.resume().on('end', () => { console.log(${JSON.stringify(text)}); process.exitCode = ${code}; })`]);
+    ['-e', `process.stdin.resume().on('end', () => { console.log(${JSON.stringify(text)}); process.exitCode = ${code}; })`], ffmpeg);
   const calls = [];
   const slow = async (bytes, language, signal, options) => { calls.push(options); return { text: 'liga a luz' }; };
   const intentMode = { prompt: 'x' };
@@ -519,7 +527,7 @@ test('Parakeet answers understood commands and Whisper covers the rest', async (
   assert.deepEqual(await good(wav, 'pt'), { text: 'liga a luz' }, 'chat keeps using Whisper');
   assert.deepEqual(await firstUnderstood(cli('Лига луш'), slow)(wav, 'pt', undefined, intentMode), { text: 'liga a luz' });
   assert.deepEqual(await firstUnderstood(cli('Que horas são?', 1), slow)(wav, 'pt', undefined, intentMode), { text: 'liga a luz' });
-  assert.deepEqual(await firstUnderstood(parakeet('no-such-parakeet', []), slow)(wav, 'pt', undefined, intentMode), { text: 'liga a luz' });
+  assert.deepEqual(await firstUnderstood(parakeet('no-such-parakeet', [], ffmpeg), slow)(wav, 'pt', undefined, intentMode), { text: 'liga a luz' });
 });
 
 test('a remark next to a request does not hide it, and two remarks are not a request', () => {
