@@ -45,7 +45,7 @@ Whisper output is messy, so the grammar also:
 - reads pt-BR forms such as “pra”, “me acorda”, “cronômetro”, and “celular”, and clock times such as “7h30”, “7:30”, and “às 7.30”;
 - when nothing else matches, or only a generic intent such as `stop` matches, corrects words of five or more letters that are one edit away from exactly one command word (“temporisador”, “cronómetru”, “volumi”). A substitution must be between letters Whisper confuses (s/z/c, o/u, e/i, a/e, m/n, b/v), so “carta” never becomes “canta”.
 
-For `/v3/intent` the gateway asks whisper.cpp for `verbose_json` with `temperature` 0, `no_speech_thold` 0.6, and a short `prompt` in the request language that lists Pisco's command words (“Pisco, temporizador, alarme, cronómetro, música, volume, …”). The prompt is not sent for the browser and spoken chat endpoints. Transcripts that consist only of known hallucinations, such as “Legendas pela comunidade Amara.org”, “Obrigado por assistir”, “Subtitles by …”, “[Música]”, or “♪”, are treated as silence (422). When Whisper returns segments with `avg_logprob`, the response includes `confidence`, the exponential of the mean log probability. When the mean `no_speech_prob` is 0.6 or more, the gateway answers `unknown` with `source` `whisper` and does not ask the model. Older servers that return plain JSON still work; the response simply has no `confidence`.
+For `/v3/intent` the gateway asks whisper.cpp for `verbose_json` with `temperature` 0, `no_speech_thold` 0.6, and a short `prompt` in the request language that contains example commands (“Que horas são? Põe um temporizador. Baixa o som. …”). The prompt is not sent for the browser and spoken chat endpoints. Transcripts that consist only of known hallucinations, such as “Legendas pela comunidade Amara.org”, “Obrigado por assistir”, “Subtitles by …”, “[Música]”, or “♪”, are treated as silence (422). When Whisper returns segments with `avg_logprob`, the response includes `confidence`, the exponential of the mean log probability. When the mean `no_speech_prob` is 0.6 or more, the gateway answers `unknown` with `source` `whisper` and does not ask the model. Older servers that return plain JSON still work; the response simply has no `confidence`.
 
 ## Optional model fallback
 
@@ -62,6 +62,9 @@ export LUME_DEVICE_MODE=intent
 export LUME_DEVICE_HOST=192.168.1.10
 export LUME_DEVICE_TOKEN=$(openssl rand -hex 32)
 export LUME_DEVICE_CERT=lume-cert.pem LUME_DEVICE_KEY=lume-key.pem
+# Optional: Parakeet hears European Portuguese sentences first, Whisper covers the rest
+export LUME_PARAKEET_BIN=/path/to/parakeet-cli
+export LUME_PARAKEET_MODEL=/path/to/ggml-parakeet-tdt-0.6b-v3-q4_k.bin
 # Optional fallback classifier
 export LUME_MODEL=qwen3.5:4b
 npm run start:voice

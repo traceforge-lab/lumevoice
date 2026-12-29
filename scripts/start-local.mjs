@@ -58,6 +58,8 @@ try {
   const data = env.LUME_PIPER_DATA ?? './models/voices';
   start('Whisper', env.LUME_WHISPER_BIN, [
     '-m', env.LUME_WHISPER_MODEL, '--host', '127.0.0.1', '--port', String(ports.whisper),
+    // Commands are short: a wider search mishears fewer of them for about 0.2 s more.
+    ...(intentOnly ? ['-bs', '5'] : []),
   ]);
   if (!intentOnly) {
     start('Piper', env.LUME_PYTHON ?? 'python', [

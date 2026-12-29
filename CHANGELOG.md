@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Add optional Parakeet recognition for Pisco intents (`LUME_PARAKEET_BIN`, `LUME_PARAKEET_MODEL`). Whisper runs only when Parakeet's text is not a command.
+- Encode only the recording plus a margin in Pisco intent mode instead of Whisper's fixed 30 s window.
+- Accept a request next to a remark (“não vejo nada, põe o ecrã mais claro”) when it is the only specific command in the sentence, and undo two Lisbon mishearings (“maia” for “meia”, “acorda mais” for “acorda-me às”).
+- Start Whisper with a beam of 5 in intent mode, which mishears fewer free-form commands.
+- Prompt Whisper with whole Portuguese commands, and match unrecognised transcripts to the argument-free command that sounds closest.
+- Leave ordinary Portuguese talk that only mentions a command word (“viste o jogo do Benfica ontem”) as `unknown`, and accept more everyday phrasings, polite verb forms (“apagas a luz?”), and joined sounds (“para azoito”).
+- Accept “já podes…”, “já não preciso do temporizador”, “quanto tempo é que falta”, “preciso que me acordes às…”, “põe outra música” after a complaint, and stop reading “passa para a música seguinte” as pause.
+
 ## 0.6.0
 
 - Add a Pisco intent mode: the gateway understands speech and returns one structured command from `intents/pisco_voice.json` instead of speaking. Pisco answers with beeps and expressions.

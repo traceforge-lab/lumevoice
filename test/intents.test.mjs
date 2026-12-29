@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createDeviceServer } from '../device.mjs';
-import { createLume, whisper } from '../server.mjs';
+import { createLume, firstUnderstood, parakeet, whisper } from '../server.mjs';
 import {
   correctWords, durationSeconds, intentPrompt, intents, intentsVersion, parseIntent, resolveIntent, speechConfidence,
   stripHallucinations, timeOfDay, validateModelAnswer, wordsToDigits,
@@ -177,9 +177,9 @@ test('Whisper hallucinations, prompts and confidence', () => {
   ]) assert.equal(stripHallucinations(noise), '', noise);
   assert.equal(stripHallucinations('Põe música. Legendas pela comunidade Amara.org'), 'Põe música.');
   assert.equal(stripHallucinations('Obrigado.'), 'Obrigado.');
-  assert.match(intentPrompt('pt'), /^Pisco, temporizador, alarme, cronómetro, música, volume/);
+  assert.match(intentPrompt('pt'), /Que horas são\?.*Aumenta o volume\./);
   assert.match(intentPrompt('en'), /^Pisco, timer, alarm/);
-  assert.ok(intentPrompt('pt').length < 200);
+  assert.ok(intentPrompt('pt').length < 500); // whisper() cuts the prompt there
   assert.equal(speechConfidence(undefined), undefined);
   assert.equal(speechConfidence([{ text: 'olá' }]), undefined);
   assert.deepEqual(speechConfidence([{ text: 'põe música', avg_logprob: -0.1, no_speech_prob: 0.02 }]),
@@ -428,4 +428,111 @@ test('whisper client biases intent requests and keeps chat requests unchanged', 
   // Older servers answer plain JSON even when verbose_json is asked for.
   reply = { text: 'Volume up' };
   assert.deepEqual(await transcribe(Buffer.from('pcm'), 'en', undefined, { prompt: intentPrompt('en') }), { text: 'Volume up' });
+});
+
+test('a misheard command matches the phrase that sounds closest', () => {
+  assert.equal(parseIntent('Voltatrás.').intent, 'music_previous');
+  assert.equal(parseIntent('Bonoite.').intent, 'sleep');
+});
+
+test('ordinary speech does not sound like a command', () => {
+  for (const text of ['O jantar está quase pronto.', 'A minha irmã chega na sexta-feira.', 'Este computador está muito lento.']) {
+    assert.equal(parseIntent(text).intent, 'unknown', text);
+  }
+});
+
+test('talk that only mentions a command word stays unknown', () => {
+  for (const text of [
+    'Viste o jogo do Benfica ontem?', 'Esqueci-me das chaves em cima da mesa.', 'O meu filho anda na dança.',
+    'Comprei um telemóvel novo.', 'Na próxima semana vou de férias.', 'Os dados do cliente estão errados.',
+    'A bateria do carro morreu.', 'Ela dança muito bem.', 'O prédio é mais alto que o outro.', 'Para a semana vou ao médico.',
+    'Deixa o saco à porta.', 'Cheguei tarde ao trabalho.', 'A que horas é a reunião?', 'Como está a tua mãe?', 'Vamos jantar.',
+    'Papel e caneta.', 'Salta à corda.', 'Desligou a luz?', 'Desligaste o alarme?', 'Vai no cronómetro.', 'Cancela a reunião.', 'Gosto de ouvir música.',
+  ]) assert.equal(parseIntent(text).intent, 'unknown', text);
+});
+
+test('everyday Portuguese phrasings of the commands', () => {
+  const cases = {
+    night_light_off: ['apagas a luz?', 'apaga-me lá a luz', 'apague a luz'], night_light_on: ['acendes a luz?', 'liga-me a luz'],
+    volume_up: ['aumenta um bocado o som', 'mais volume', 'não te oiço'], volume_down: ['baixa lá o som', 'reduz o volume', 'menos som'],
+    brightness_up: ['aumento o brilho', 'aumenta a luminosidade'], brightness_down: ['desce o brilho', 'brilho no mínimo'],
+    unmute: ['tira o modo silêncio', 'podes falar'], mute: ['chega de barulho'], sing: ['canto para mim'],
+    music_play: ['quero ouvir música', 'põe a música dos Xutos e Pontapés'], music_pause: ['põe a música em pausa', 'acaba com a música'],
+    music_next: ['põe a próxima música', 'troca de música', 'muda a música'], music_previous: ['toca a música anterior'],
+    find_phone: ['não encontro o meu telemóvel', 'viste o meu telemóvel?'], stopwatch_stop: ['termina o cronómetro'],
+    timer_cancel: ['acaba com o temporizador'], timer_query: ['quanto falta para acabar', 'quantos minutos faltam'],
+    dnd_on: ['deixa-me em paz'], home: ['já voltei'], away: ['tenho de sair'], help: ['para que serves?'],
+    goodbye: ['até segunda'], date: ['a quantos estamos?'], briefing: ['que compromissos tenho hoje?'], praise: ['portaste-te bem'],
+    thanks: ['obrigado pela ajuda'], no: ['claro que não'], yes: ['acho que sim'], rain_query: ['vai haver chuva?'],
+    weather: ['como está o tempo em Vila Real?'], stop: ['esquece isso'],
+  };
+  for (const [intent, phrases] of Object.entries(cases)) {
+    for (const phrase of phrases) assert.equal(parseIntent(phrase).intent, intent, phrase);
+  }
+  const args = {
+    'quero acordar às sete e meia': ['alarm_set', 450], 'põe o despertador para azoito da manhã': ['alarm_set', 480],
+    'acorda-me às 6 e 1/4': ['alarm_set', 375], 'temporizador de 1/2 hora': ['timer_set', 1800],
+    'marca cinco minutos': ['timer_set', 300], 'lembrando daqui a 5 minutos': ['reminder_add', 300],
+    'lembre-me daqui a cinco minutos': ['reminder_add', 300], 'som a cinquenta por cento': ['volume_set', 50],
+    'volume a meio': ['volume_set', 50], 'acho que é o sete': ['guess_number', 7],
+  };
+  for (const [phrase, expected] of Object.entries(args)) {
+    const { intent, arg } = parseIntent(phrase);
+    assert.deepEqual([intent, arg], expected, phrase);
+  }
+  // A percentage of something else is not the volume.
+  assert.notEqual(parseIntent('brilho a 50%').intent, 'volume_set');
+  for (const phrase of ['não apagues a luz', 'não lances os dados', 'não aumentes o volume', 'eu não perdi o telemóvel']) {
+    assert.equal(parseIntent(phrase).intent, 'unknown', phrase);
+  }
+});
+
+test('indirect Portuguese requests keep their intent', () => {
+  for (const [phrase, intent, arg = 0] of [
+    ['já podes parar o cronómetro', 'stopwatch_stop'], ['já podes desligar a luz de presença', 'night_light_off'],
+    ['já não preciso do temporizador', 'timer_cancel'], ['quanto tempo é que ainda falta', 'timer_query'],
+    ['preciso que me acordes às sete', 'alarm_set', 420], ['passa para a música seguinte', 'music_next'],
+    ['não gosto desta, põe outra música', 'music_next'], ['quantos dias é que faltam para as férias', 'countdown'],
+  ]) {
+    const parsed = parseIntent(phrase);
+    assert.deepEqual([parsed.intent, parsed.arg], [intent, arg], phrase);
+  }
+  for (const phrase of ['não gosto desta música', 'já podes imaginar o que aconteceu', 'para a música que estava a dar']) {
+    assert.notEqual(parseIntent(phrase).intent, 'music_next', phrase);
+  }
+});
+
+test('Parakeet answers understood commands and Whisper covers the rest', async () => {
+  const wav = Buffer.alloc(44 + 3200);
+  Buffer.from('524946460000000057415645666d74201000000001000100803e0000007d0000020010006461746100000000', 'hex').copy(wav);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.writeUInt32LE(3200, 40);
+  const cli = (text, code = 0) => parakeet(process.execPath,
+    ['-e', `process.stdin.resume().on('end', () => { console.log(${JSON.stringify(text)}); process.exitCode = ${code}; })`]);
+  const calls = [];
+  const slow = async (bytes, language, signal, options) => { calls.push(options); return { text: 'liga a luz' }; };
+  const intentMode = { prompt: 'x' };
+  const good = firstUnderstood(cli('Que horas são?'), slow);
+  assert.deepEqual(await good(wav, 'pt', undefined, intentMode), { text: 'Que horas são?' });
+  assert.deepEqual(await good(wav, 'pt', undefined, intentMode), { text: 'Que horas são?' }, 'the process is replaced');
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await good(wav, 'pt'), { text: 'liga a luz' }, 'chat keeps using Whisper');
+  assert.deepEqual(await firstUnderstood(cli('Лига луш'), slow)(wav, 'pt', undefined, intentMode), { text: 'liga a luz' });
+  assert.deepEqual(await firstUnderstood(cli('Que horas são?', 1), slow)(wav, 'pt', undefined, intentMode), { text: 'liga a luz' });
+  assert.deepEqual(await firstUnderstood(parakeet('no-such-parakeet', []), slow)(wav, 'pt', undefined, intentMode), { text: 'liga a luz' });
+});
+
+test('a remark next to a request does not hide it, and two remarks are not a request', () => {
+  for (const [phrase, intent, arg = 0] of [
+    ['Não vejo nada. Põe o ecrã mais claro.', 'brightness_up'], ['Quase não se ouve, aumenta aí o som', 'volume_up'],
+    ['a sala está muito calada, mete música', 'music_play'], ['Acorda mais seis e um quarto.', 'alarm_set', 375],
+    ['Quero um temporizador de hora e maia.', 'timer_set', 5400],
+  ]) {
+    const parsed = parseIntent(phrase);
+    assert.deepEqual([parsed.intent, parsed.arg, parsed.text], [intent, arg, phrase], phrase);
+  }
+  for (const phrase of [
+    'Com tanta chuva, o jogo foi adiado.', 'Esqueci-me do código do alarme do escritório.',
+    'Não ponhas música, estou ao telefone.', 'O médico disse para dormir mais horas.',
+  ]) assert.equal(parseIntent(phrase).intent, 'unknown', phrase);
 });

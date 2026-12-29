@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createDeviceServer } from './device.mjs';
-import { intentLanguages, resolveIntent, speechConfidence } from './intents.mjs';
+import { intentLanguages, parseIntent, resolveIntent, speechConfidence } from './intents.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
@@ -134,6 +134,7 @@ function toWav(bytes, ffmpeg, seconds = 20, signal) {
  * mode) the request is biased toward command words, decoded greedily, and the result is
  * { text, confidence?, noSpeech? } read from verbose_json segments when Whisper provides them.
  */
+const MIN_AUDIO_CTX = 384; // 7.7 s; with 256 more commands were misheard
 export function whisper(port, ffmpeg = 'ffmpeg') {
   const endpoint = localURL(port, '/inference');
   return async (bytes, language, signal, options = {}) => {
@@ -147,6 +148,10 @@ export function whisper(port, ffmpeg = 'ffmpeg') {
       form.set('prompt', options.prompt.slice(0, 500));
       form.set('temperature', '0');
       form.set('no_speech_thold', String(options.noSpeechThreshold ?? 0.6));
+      // Whisper always encodes 30 s (1500 frames, 50 per second). Commands are short: encode the
+      // recording plus a margin, which cuts most of the latency.
+      const seconds = (wave.length - 44) / 32_000;
+      form.set('audio_ctx', String(Math.min(1500, Math.max(MIN_AUDIO_CTX, Math.ceil(seconds * 50) + 128))));
     } else {
       form.set('response_format', 'json');
     }
@@ -154,6 +159,64 @@ export function whisper(port, ffmpeg = 'ffmpeg') {
     const text = typeof result?.text === 'string' ? result.text.trim().slice(0, 2000) : '';
     if (!detailed) return text;
     return { text, ...speechConfidence(result?.segments) };
+  };
+}
+
+/**
+ * parakeet-cli client. The CLI has no server and handles one stdin recording per run, so a process
+ * waits with the model loaded and is replaced after each use. Audio never touches the disk.
+ */
+export function parakeet(program, args, ffmpeg = 'ffmpeg') {
+  const load = () => {
+    const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const chunks = [];
+    child.stdout.on('data', chunk => chunks.push(chunk));
+    child.stdin.on('error', () => {});
+    child.text = new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', code => code === 0
+        ? resolve(Buffer.concat(chunks).toString('utf8').trim().slice(0, 2000))
+        : reject(new Error(`Parakeet exited (${code}).`)));
+    });
+    child.text.catch(() => {}); // reported by the request that uses it
+    // While it only waits it must not keep Node running; it exits when its stdin closes.
+    for (const handle of [child, child.stdin, child.stdout]) handle.unref();
+    return child;
+  };
+  let waiting = load();
+  return async (bytes, signal) => {
+    const wave = await toWav(bytes, ffmpeg, 20, signal);
+    const child = waiting ?? load();
+    waiting = undefined;
+    for (const handle of [child, child.stdin, child.stdout]) handle.ref();
+    const limit = withTimeout(signal, 8_000);
+    const stop = () => child.kill();
+    limit.addEventListener('abort', stop, { once: true });
+    if (limit.aborted) stop();
+    child.stdin.end(wave);
+    try { return await child.text; } finally {
+      limit.removeEventListener('abort', stop);
+      waiting ??= load();
+    }
+  };
+}
+
+/**
+ * Pisco intent mode: Parakeet hears European Portuguese sentences better and faster, Whisper hears
+ * very short commands better. Whisper runs only when Parakeet's text is not a command.
+ */
+export function firstUnderstood(quick, fallback) {
+  return async (bytes, language, signal, options = {}) => {
+    if (typeof options.prompt === 'string') {
+      try {
+        const text = await quick(bytes, signal);
+        if (parseIntent(text, language).intent !== 'unknown') return { text };
+      } catch (error) {
+        signal?.throwIfAborted();
+        console.error(`Parakeet: ${error.message} Using Whisper.`);
+      }
+    }
+    return fallback(bytes, language, signal, options);
   };
 }
 
@@ -337,14 +400,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const {
     LUME_PORT, LUME_MODEL, LUME_OLLAMA_PORT, LUME_WHISPER_PORT, LUME_PIPER_PORT,
     LUME_PIPER_VOICES, LUME_DEVICE_HOST, LUME_DEVICE_PORT, LUME_DEVICE_TOKEN,
-    LUME_DEVICE_CERT, LUME_DEVICE_KEY, LUME_DEVICE_MODE,
+    LUME_DEVICE_CERT, LUME_DEVICE_KEY, LUME_DEVICE_MODE, LUME_PARAKEET_BIN, LUME_PARAKEET_MODEL,
   } = process.env;
   const intentOnly = LUME_DEVICE_MODE === 'intent';
   if (LUME_DEVICE_MODE && !['intent', 'full'].includes(LUME_DEVICE_MODE)) {
     throw new Error('LUME_DEVICE_MODE must be "intent" or "full".');
   }
   const ask = LUME_MODEL ? ollama(LUME_MODEL, Number(LUME_OLLAMA_PORT ?? 11434)) : undefined;
-  const transcribe = LUME_WHISPER_PORT ? whisper(Number(LUME_WHISPER_PORT)) : undefined;
+  let transcribe = LUME_WHISPER_PORT ? whisper(Number(LUME_WHISPER_PORT)) : undefined;
+  if (transcribe && LUME_PARAKEET_BIN && LUME_PARAKEET_MODEL) {
+    transcribe = firstUnderstood(parakeet(LUME_PARAKEET_BIN, ['-m', LUME_PARAKEET_MODEL, '-np', '-']), transcribe);
+  }
   const speak = LUME_PIPER_PORT ? piper(Number(LUME_PIPER_PORT), JSON.parse(LUME_PIPER_VOICES ?? '{}')) : undefined;
   const port = Number(LUME_PORT ?? 8787);
   let gateway;
